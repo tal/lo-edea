@@ -2,10 +2,12 @@
 import {
   atom,
   Badge,
+  Box,
   Callout,
   EmptyState,
   Heading,
   IconButton,
+  Input,
   List,
   ListItem,
   on,
@@ -29,6 +31,9 @@ const REFRESH_MS = 60_000
 
 const view = atom<IdeasView | { status: 'loading' }>({ status: 'loading' })
 const problem = atom<string | null>(null)
+/** Keyed, so a half-typed idea survives a reload. */
+const draft = atom('draft', '')
+const adding = atom<'idle' | 'saving'>('idle')
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
@@ -55,6 +60,24 @@ async function open(workspaceId: string, idea: Idea): Promise<void> {
   }
 }
 
+async function add(workspaceId: string): Promise<void> {
+  const text = read(draft)
+  if (!text.trim() || read(adding) === 'saving') return
+  set(adding, 'saving')
+  // Cleared first: in this plugin's own folder the new file makes Orca reload the panel mid-save.
+  set(draft, '')
+  try {
+    await plugin.request('ideas.add', { workspaceId, text })
+    await refresh()
+  } catch (error) {
+    // Back in the field, to try again.
+    set(draft, text)
+    set(problem, `Could not save the idea: ${messageOf(error)}`)
+  } finally {
+    set(adding, 'idle')
+  }
+}
+
 /** Runs once before the first render; what it pushes to `subscriptions` ends with the panel. */
 export function setup(ctx: PanelContext): () => void {
   ctx.subscriptions.push(
@@ -64,6 +87,33 @@ export function setup(ctx: PanelContext): () => void {
   void refresh()
   const timer = setInterval(() => void refresh(), REFRESH_MS)
   return () => clearInterval(timer)
+}
+
+function NewIdea({ workspaceId }: { workspaceId: string }) {
+  const text = read(draft)
+  const saving = read(adding) === 'saving'
+  return (
+    <Row gap="xs">
+      <Box grow>
+        <Input
+          label="New idea"
+          labelHidden
+          placeholder="New idea…"
+          maxLength={2000}
+          value={text}
+          disabled={saving}
+          onChange={(value) => set(draft, value)}
+          onSubmit={() => add(workspaceId)}
+        />
+      </Box>
+      <IconButton
+        icon="add"
+        label="Add idea"
+        disabled={saving || !text.trim()}
+        onPress={() => add(workspaceId)}
+      />
+    </Row>
+  )
 }
 
 function Body() {
@@ -86,12 +136,12 @@ function Body() {
         <EmptyState
           icon="lightbulb"
           title="No docs/ideas/ folder"
-          description={`Ideas show up here once ${now.workspace} has one.`}
+          description={`Add an idea and ${now.workspace} gets one.`}
         />
       )
     case 'ready':
       if (now.ideas.length === 0) {
-        return <EmptyState icon="lightbulb" title="No ideas yet" description="Add a .md file to docs/ideas/." />
+        return <EmptyState icon="lightbulb" title="No ideas yet" description="Type one above, or add a .md file to docs/ideas/." />
       }
       return (
         <List label="Ideas">
@@ -125,6 +175,9 @@ export default function Panel() {
         </Row>
         <IconButton icon="refresh" label="Refresh" onPress={refresh} />
       </Row>
+      {now.status === 'ready' || now.status === 'missing-folder' ? (
+        <NewIdea workspaceId={now.workspaceId} />
+      ) : null}
       {error ? (
         <Callout tone="danger" title="Something went wrong">
           <Text>{error}</Text>

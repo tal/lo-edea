@@ -1,5 +1,5 @@
 // Runs src/worker.ts over a mock host, against real folders in a temporary directory.
-import { mkdir, mkdtemp, realpath, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, assert, beforeEach, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
@@ -22,7 +22,7 @@ async function start(hostId: string | null = null): Promise<TestWorker> {
     results: {
       'workspace.readContext': { workspaceId: 'w1', branch: 'main', displayName: 'demo', terminals: [] },
       'workspace.list': {
-        workspaces: [{ id: 'w1', kind: 'worktree', name: 'demo', path: checkout, branch: 'main', hostId }],
+        workspaces: [{ id: 'w1', kind: 'worktree', name: 'main', project: 'demo', path: checkout, branch: 'main', hostId }],
         truncated: false
       },
       'editor.open': { opened: true }
@@ -75,7 +75,11 @@ test('reports a new idea, an edit and a delete', async () => {
 
 test('notices docs/ideas/ being created, then watches inside it', async () => {
   const running = await start()
-  assert.deepEqual(await running.request('ideas.list'), { status: 'missing-folder', workspace: 'demo' })
+  assert.deepEqual(await running.request('ideas.list'), {
+    status: 'missing-folder',
+    workspaceId: 'w1',
+    workspace: 'demo'
+  })
 
   await mkdir(ideaPath(''), { recursive: true })
   await nextPost(running, 0)
@@ -99,4 +103,27 @@ test('opens an idea, and nothing outside docs/ideas/', async () => {
   ])
   await assert.rejects(running.request('ideas.open', { workspaceId: 'w1', file: '../../secret.md' }))
   assert.equal(running.host.callsOf('editor.open').length, 1)
+})
+
+test('adds an idea, creating docs/ideas/, and never overwrites one', async () => {
+  const running = await start()
+  const add = () => running.request('ideas.add', { workspaceId: 'w1', text: " Don't lose\nsonar! " })
+  assert.deepEqual(await add(), { status: 'added', file: 'dont-lose-sonar.md' })
+  assert.deepEqual(await add(), { status: 'added', file: 'dont-lose-sonar-2.md' })
+  assert.match(
+    await readFile(ideaPath('dont-lose-sonar.md'), 'utf8'),
+    /^# Don't lose sonar!\n\nDon't lose sonar!\n\n_Captured .+ via Lo-Edea\._\n$/
+  )
+  const view = await running.request('ideas.list')
+  assert.equal(view.status === 'ready' && view.ideas.length, 2)
+})
+
+test('refuses an empty idea, and one for a workspace it cannot write to', async () => {
+  const local = await start()
+  await assert.rejects(local.request('ideas.add', { workspaceId: 'w1', text: '  ' }))
+  await assert.rejects(local.request('ideas.add', { workspaceId: 'gone', text: 'sonar' }))
+  await local.deactivate()
+  const remote = await start('ssh:box')
+  await assert.rejects(remote.request('ideas.add', { workspaceId: 'w1', text: 'sonar' }))
+  assert.deepEqual(await readdir(checkout), [])
 })

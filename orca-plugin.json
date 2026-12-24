@@ -3,7 +3,7 @@
   "id": "lo-edea",
   "name": "Lo-Edea",
   "version": "0.1.0",
-  "description": "A sidebar panel that watches docs/ideas/ in the focused workspace and lists every idea in it.",
+  "description": "A sidebar panel that watches docs/ideas/ in the focused workspace, and a tool that lets agents add ideas to it.",
   "engines": {
     "orca": ">=1.4.321"
   },
@@ -19,10 +19,23 @@
         "entry": "src/panel.tsx",
         "ui": "components"
       }
+    ],
+    "mcpServers": [
+      {
+        "name": "lo-edea",
+        "command": "/opt/homebrew/bin/node",
+        "args": [
+          "/Users/tal/Projects/orca/lo-edea/src/mcp.ts"
+        ]
+      }
     ]
   },
   "capabilities": [
-    { "kind": "workspace:read" },
-    { "kind": "workspace:write" }
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    }
   ]
 }
