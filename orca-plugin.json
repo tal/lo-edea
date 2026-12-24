@@ -1,0 +1,28 @@
+{
+  "manifestVersion": 2,
+  "id": "lo-edea",
+  "name": "Lo-Edea",
+  "version": "0.1.0",
+  "description": "A sidebar panel that watches docs/ideas/ in the focused workspace and lists every idea in it.",
+  "engines": {
+    "orca": ">=1.4.321"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "ideas",
+        "title": "Ideas",
+        "icon": "lightbulb",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" }
+  ]
+}

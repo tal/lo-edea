@@ -1,0 +1,16 @@
+{
+  "name": "lo-edea",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "orca plugin dev watch . --check",
+    "types": "orca plugin types .",
+    "typecheck": "tsc -p .",
+    "test": "orca plugin test .",
+    "check": "orca plugin validate . && orca plugin check ."
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}
