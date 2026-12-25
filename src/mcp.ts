@@ -5,6 +5,7 @@ import { stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { addIdea, DONE_FOLDER, finishIdea, IDEAS_FOLDER, logIdea, logStopped, requireIdeaFile } from './ideas.ts'
+import { mainCheckout } from './main-checkout.ts'
 import { MODELS } from './models.ts'
 import type { IdeaState } from './protocol.ts'
 import { claimStarted, setState, stopBuilding } from './states.ts'
@@ -16,7 +17,8 @@ const ADD_IDEA = {
   title: 'Add idea',
   description:
     `Save an idea for the current project as a new Markdown file in its ${IDEAS_FOLDER}/ folder, where the user ` +
-    'sees it in the Ideas panel. Use it when the user asks to save, note or remember an idea for this project. ' +
+    "sees it in the Ideas panel. In a linked Git worktree that is the folder of the project's main checkout. " +
+    'Use it when the user asks to save, note or remember an idea for this project. ' +
     'It only records the idea; it does not start any work.',
   inputSchema: {
     type: 'object',
@@ -94,6 +96,19 @@ function findCheckout(start: string): string {
   }
 }
 
+type Place = {
+  /** Where the ideas are: the project's main checkout. */
+  checkout: string
+  /** What the agent can call the ideas folder: a full path if that is in another checkout than its own. */
+  folder: string
+}
+
+async function placeOfIdeas(): Promise<Place> {
+  const own = findCheckout(process.cwd())
+  const checkout = await mainCheckout(own)
+  return { checkout, folder: checkout === own ? IDEAS_FOLDER : join(checkout, IDEAS_FOLDER) }
+}
+
 const say = (text: string, outcome: 'done' | 'failed') => ({
   content: [{ type: 'text', text }],
   isError: outcome === 'failed'
@@ -106,16 +121,19 @@ async function callAddIdea(input: unknown) {
   try {
     // stdout belongs to the protocol.
     const naming = { models: MODELS, log: (line: string) => console.error(line), stop: stopping.signal }
-    const file = await addIdea(findCheckout(process.cwd()), idea, naming, { details, via: 'Lo-Edea (agent)' })
-    return say(`Saved ${IDEAS_FOLDER}/${file}`, 'done')
+    const { checkout, folder } = await placeOfIdeas()
+    const file = await addIdea(checkout, idea, naming, { details, via: 'Lo-Edea (agent)' })
+    return say(`Saved ${folder}/${file}`, 'done')
   } catch (error) {
     return say(`Could not save the idea: ${error instanceof Error ? error.message : String(error)}`, 'failed')
   }
 }
 
 /** Agents often give the path they read the idea from. */
-const nameIn = (file: string): string =>
-  file.startsWith(`${IDEAS_FOLDER}/`) ? file.slice(IDEAS_FOLDER.length + 1) : file
+function nameIn(file: string, { checkout }: Place): string {
+  const folder = [IDEAS_FOLDER, join(checkout, IDEAS_FOLDER)].find((one) => file.startsWith(`${one}/`))
+  return folder ? file.slice(folder.length + 1) : file
+}
 
 async function callMarkIdea(input: unknown) {
   const { file, state: asked, note } = (input ?? {}) as { file?: unknown; state?: unknown; note?: unknown }
@@ -124,15 +142,16 @@ async function callMarkIdea(input: unknown) {
   if (!state) return say(`\`state\` must be one of: ${STATES.join(', ')}.`, 'failed')
   if (typeof note !== 'string' || !note.trim()) return say('`note` must say in one line what this mark is about.', 'failed')
   if (note.length > MAX_NOTE) return say(`\`note\` must be at most ${MAX_NOTE} characters.`, 'failed')
-  const name = nameIn(file)
   const problems: string[] = []
   try {
+    const place = await placeOfIdeas()
+    const { checkout, folder } = place
+    const name = nameIn(file, place)
     requireIdeaFile(name)
-    const checkout = findCheckout(process.cwd())
     await stat(join(checkout, IDEAS_FOLDER, name))
     await setState(checkout, name, state, terminalId)
     await logIdea(checkout, name, { event: state, note }, (line) => problems.push(line))
-    return say([`Marked ${IDEAS_FOLDER}/${name} as ${state}`, ...problems].join('\n'), 'done')
+    return say([`Marked ${folder}/${name} as ${state}`, ...problems].join('\n'), 'done')
   } catch (error) {
     return say(`Could not mark the idea: ${error instanceof Error ? error.message : String(error)}`, 'failed')
   }
@@ -143,8 +162,9 @@ async function callFinishIdea(input: unknown) {
   if (typeof file !== 'string') return say('`file` must be a string.', 'failed')
   const problems: string[] = []
   try {
-    const done = await finishIdea(findCheckout(process.cwd()), nameIn(file), (line) => problems.push(line))
-    return say([`Moved to ${IDEAS_FOLDER}/${DONE_FOLDER}/${done}`, ...problems].join('\n'), 'done')
+    const place = await placeOfIdeas()
+    const done = await finishIdea(place.checkout, nameIn(file, place), (line) => problems.push(line))
+    return say([`Moved to ${place.folder}/${DONE_FOLDER}/${done}`, ...problems].join('\n'), 'done')
   } catch (error) {
     return say(`Could not finish the idea: ${error instanceof Error ? error.message : String(error)}`, 'failed')
   }
@@ -198,7 +218,7 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
 
 const logError = (error: unknown): void => console.error(String(error))
 /** The idea this agent was started on, if any. The worker can write that down after this server has started. */
-const claim = (): Promise<void> => claimStarted(findCheckout(process.cwd()), terminalId).catch(logError)
+const claim = (): Promise<void> => placeOfIdeas().then(({ checkout }) => claimStarted(checkout, terminalId)).catch(logError)
 
 for await (const line of lines) {
   if (!line.trim()) continue
@@ -221,5 +241,9 @@ for await (const line of lines) {
 
 // The agent is gone, so it is not building anything any more. If it was killed too fast for this, the worker notices.
 await claim()
-const checkout = findCheckout(process.cwd())
-await logStopped(checkout, await stopBuilding(checkout), logError).catch(logError)
+try {
+  const { checkout } = await placeOfIdeas()
+  await logStopped(checkout, await stopBuilding(checkout), logError)
+} catch (error) {
+  logError(error)
+}

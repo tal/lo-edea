@@ -1,10 +1,12 @@
 // The plugin's own Node process. Panels cannot read files, so this reads, writes and watches
-// docs/ideas/ for them. Orca starts it on the panel's first request and transpiles it on load: no build step.
-import { stat } from 'node:fs/promises'
+// docs/ideas/ for them, always in the project's main checkout. Orca starts it on the panel's first request and
+// transpiles it on load: no build step.
+import { realpath, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { createIdeaJobs, type IdeaJobs } from './idea-jobs.ts'
 import { archiveIdea, DONE_FOLDER, finishIdea, IDEAS_FOLDER, logIdea, logStopped, readDoneIdeas, requireIdeaFile, trashIdea } from './ideas.ts'
+import { mainCheckout } from './main-checkout.ts'
 import { MODELS } from './models.ts'
 import { runProgram } from './programs.ts'
 import { slugOf, type IdeasView } from './protocol.ts'
@@ -22,7 +24,7 @@ function stopWatching(): void {
   current = null
 }
 
-/** Only the focused workspace is watched. */
+/** Only the focused workspace's ideas are watched; `path` is the checkout that has them. */
 function follow(orca: OrcaWorkerApi, workspaceId: string, path: string): void {
   if (current?.workspaceId === workspaceId && current.path === path) return
   stopWatching()
@@ -43,12 +45,12 @@ function follow(orca: OrcaWorkerApi, workspaceId: string, path: string): void {
   }
 }
 
-async function findWorkspace(orca: OrcaWorkerApi, workspaceId: string) {
-  const { workspaces } = await orca.host.call('workspace.list')
-  return workspaces.find(({ id }) => id === workspaceId)
-}
+const listWorkspaces = async (orca: OrcaWorkerApi) => (await orca.host.call('workspace.list')).workspaces
 
-type Workspace = NonNullable<Awaited<ReturnType<typeof findWorkspace>>>
+type Workspace = Awaited<ReturnType<typeof listWorkspaces>>[number]
+
+const findWorkspace = async (orca: OrcaWorkerApi, workspaceId: string): Promise<Workspace | undefined> =>
+  (await listWorkspaces(orca)).find(({ id }) => id === workspaceId)
 
 const placeOf = ({ hostId }: Workspace): 'local' | 'remote' =>
   hostId === null || hostId === 'local' ? 'local' : 'remote'
@@ -72,19 +74,47 @@ async function list(orca: OrcaWorkerApi, ideaJobs: IdeaJobs): Promise<IdeasView>
     return { status: 'remote', workspace: labelOf(workspace) }
   }
   // Watch first, then read: a change in between is posted rather than missed.
-  follow(orca, workspace.id, workspace.path)
-  const [listed, done] = await Promise.all([ideaJobs.list(workspace.id, workspace.path), readDoneIdeas(workspace.path)])
+  const checkout = await mainCheckout(workspace.path)
+  follow(orca, workspace.id, checkout)
+  const [listed, done] = await Promise.all([ideaJobs.list(workspace.id, checkout), readDoneIdeas(checkout)])
   return listed
     ? { status: 'ready', workspaceId: workspace.id, workspace: labelOf(workspace), ...listed, done }
     : { status: 'missing-folder', workspaceId: workspace.id, workspace: labelOf(workspace) }
 }
 
+type Place = {
+  /** Where the ideas are: the project's main checkout. */
+  checkout: string
+  /** What an agent in the workspace can call the ideas folder: a full path if that is in another checkout. */
+  folder: string
+}
+
 /** By id, not focus: a change belongs to the workspace the panel showed when it was asked for. */
-async function localCheckout(orca: OrcaWorkerApi, workspaceId: string): Promise<string> {
+async function placeOfIdeas(orca: OrcaWorkerApi, workspaceId: string): Promise<Place> {
   const workspace = await findWorkspace(orca, workspaceId)
   if (!workspace) throw new Error('that workspace is gone')
   if (placeOf(workspace) === 'remote') throw new Error(`${labelOf(workspace)} is on another host`)
-  return workspace.path
+  const checkout = await mainCheckout(workspace.path)
+  return { checkout, folder: checkout === workspace.path ? IDEAS_FOLDER : join(checkout, IDEAS_FOLDER) }
+}
+
+const realPathOf = (path: string): Promise<string> => realpath(path).catch(() => path)
+
+/** Orca opens only files that are inside the workspace it is given, so this finds the one that has the ideas. */
+async function workspaceWithIdeas(orca: OrcaWorkerApi, workspaceId: string, { checkout, folder }: Place): Promise<string> {
+  if (folder === IDEAS_FOLDER) return workspaceId
+  const wanted = await realPathOf(checkout)
+  for (const workspace of await listWorkspaces(orca)) {
+    if (placeOf(workspace) === 'local' && (await realPathOf(workspace.path)) === wanted) return workspace.id
+  }
+  throw new Error(`it is in the project's main checkout, ${checkout}, which is not a workspace in Orca`)
+}
+
+/** `path` is relative to the main checkout. If that is another workspace, this goes there, or the tab would not be seen. */
+async function openFile(orca: OrcaWorkerApi, workspaceId: string, place: Place, path: string): Promise<void> {
+  const target = await workspaceWithIdeas(orca, workspaceId, place)
+  if (target !== workspaceId) await orca.host.call('workspace.open', { workspaceId: target })
+  await orca.host.call('editor.open', { workspaceId: target, path })
 }
 
 /** `send` marks it as well. This is for when that mark does not reach the agent's MCP server. */
@@ -93,10 +123,16 @@ const markFirst = (file: string): string =>
   'which counts from now on, planning and questions included, and a short note on what you are about to do. ' +
   "The front matter at the top of the idea's file is its history, such as what was tried before. Lo-Edea writes that, so never change it. "
 
+/** So that an agent in a linked worktree does not go and build in the main checkout. */
+const whereIdeasAre = (folder: string): string =>
+  folder === IDEAS_FOLDER
+    ? ''
+    : "That file is in the project's main checkout, where all its worktrees keep their ideas. The code to work on is in the worktree you started in. "
+
 // Both prompts ask for a check the agent can run itself: it is the most cited way to get better work
 // out of Claude Code (code.claude.com/docs/en/best-practices, "Give Claude a check to run").
-const planPrompt = (file: string): string =>
-  `Build the idea in \`${IDEAS_FOLDER}/${file}\`. ${markFirst(file)}` +
+const planPrompt = (file: string, folder: string): string =>
+  `Build the idea in \`${folder}/${file}\`. ${whereIdeasAre(folder)}${markFirst(file)}` +
   'Then plan it with me before you build it: read it, look at how it would fit this project, ' +
   'ask me about anything unclear, then propose a plan. ' +
   'In the plan, say how you will check that it works, with something you can run yourself that clearly passes or fails, ' +
@@ -107,11 +143,11 @@ const planPrompt = (file: string): string =>
   'Only when the whole idea is built and the check passes, mark it `ready`, with what you built and checked as the note, and leave it there for me to check. ' +
   'If I say something is wrong with it, mark it `building` with that as the note before you fix it, and `ready` again once the check passes. ' +
   'Only when I say it is good, call the `finish_idea` tool of the same server. ' +
-  `If you do not have those tools, skip the marks, and when I say it is good move the file to \`${IDEAS_FOLDER}/${DONE_FOLDER}/\` ` +
+  `If you do not have those tools, skip the marks, and when I say it is good move the file to \`${folder}/${DONE_FOLDER}/\` ` +
   'yourself, without overwriting anything there.'
 
-const refinePrompt = (file: string): string =>
-  `Help me refine the idea in \`${IDEAS_FOLDER}/${file}\`. ${markFirst(file)}` +
+const refinePrompt = (file: string, folder: string): string =>
+  `Help me refine the idea in \`${folder}/${file}\`. ${whereIdeasAre(folder)}${markFirst(file)}` +
   'Then read it and search this codebase for what it touches. ' +
   'Then interview me about what I meant until you could write the spec: a few questions at a time, ' +
   'using your question tool if you have one. ' +
@@ -192,18 +228,18 @@ export default function activate(orca: OrcaWorkerApi): void {
   /** Runs `act` on an idea that keeps its name meanwhile. */
   async function withIdea<T>(
     { workspaceId, file }: { workspaceId: string; file: string },
-    act: (checkout: string) => Promise<T>
+    act: (checkout: string, place: Place) => Promise<T>
   ): Promise<T> {
     requireIdeaFile(file)
-    const checkout = await localCheckout(orca, workspaceId)
-    return ideaJobs.use(checkout, file, () => act(checkout))
+    const place = await placeOfIdeas(orca, workspaceId)
+    return ideaJobs.use(place.checkout, file, () => act(place.checkout, place))
   }
 
   orca.panels.handle('ideas.list', () => list(orca, ideaJobs))
 
   orca.panels.handle('ideas.add', async ({ workspaceId, text, id }) => ({
     status: 'added' as const,
-    file: await ideaJobs.add(await localCheckout(orca, workspaceId), text, id)
+    file: await ideaJobs.add((await placeOfIdeas(orca, workspaceId)).checkout, text, id)
   }))
 
   orca.panels.handle('ideas.archive', (idea) =>
@@ -222,15 +258,15 @@ export default function activate(orca: OrcaWorkerApi): void {
   )
 
   orca.panels.handle('ideas.send', (idea) =>
-    withIdea(idea, async (checkout) => {
-      await send(orca, { ...idea, checkout, prompt: planPrompt(idea.file), tab: `build: ${slugOf(idea.file)}`, event: 'send' })
+    withIdea(idea, async (checkout, { folder }) => {
+      await send(orca, { ...idea, checkout, prompt: planPrompt(idea.file, folder), tab: `build: ${slugOf(idea.file)}`, event: 'send' })
       return { status: 'sent' as const }
     })
   )
 
   orca.panels.handle('ideas.refine', (idea) =>
-    withIdea(idea, async (checkout) => {
-      await send(orca, { ...idea, checkout, prompt: refinePrompt(idea.file), tab: `refine: ${slugOf(idea.file)}`, event: 'refine' })
+    withIdea(idea, async (checkout, { folder }) => {
+      await send(orca, { ...idea, checkout, prompt: refinePrompt(idea.file, folder), tab: `refine: ${slugOf(idea.file)}`, event: 'refine' })
       return { status: 'sent' as const }
     })
   )
@@ -244,14 +280,14 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('ideas.open', async (idea) => {
     const { workspaceId, file, folder = 'active' } = idea
-    const open = async (path: string) => {
-      await orca.host.call('editor.open', { workspaceId, path })
+    const open = async (place: Place, path: string) => {
+      await openFile(orca, workspaceId, place, path)
       return { status: 'opened' as const }
     }
-    if (folder === 'active') return withIdea(idea, () => open(`${IDEAS_FOLDER}/${file}`))
+    if (folder === 'active') return withIdea(idea, (_checkout, place) => open(place, `${IDEAS_FOLDER}/${file}`))
     // Done ideas keep their names, so this one has nothing to wait for, not even an active idea with the same name.
     requireIdeaFile(file)
-    return open(`${IDEAS_FOLDER}/${DONE_FOLDER}/${file}`)
+    return open(await placeOfIdeas(orca, workspaceId), `${IDEAS_FOLDER}/${DONE_FOLDER}/${file}`)
   })
 }
 

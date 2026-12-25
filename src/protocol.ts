@@ -51,7 +51,7 @@ export type IdeasView =
 declare module 'orca' {
   interface PluginRequests {
     /**
-     * The focused workspace's ideas. Also points the watcher at that workspace, and starts picking missing emojis and
+     * The ideas of the focused workspace's project, from its main checkout. Also points the watcher at that workspace, and starts picking missing emojis and
      * shorter names for long ones.
      */
     'ideas.list': { output: IdeasView }
@@ -73,7 +73,7 @@ declare module 'orca' {
     'ideas.refine': { input: { workspaceId: string; file: string }; output: { status: 'sent' } }
     /** Shows the terminal of the agent that is building an idea. Fails when that does not work, saying why. */
     'ideas.showAgent': { input: { workspaceId: string; file: string }; output: { status: 'shown' } }
-    /** Opens one idea in an Orca editor tab; `folder` says where it is, an active one if left out. */
+    /** Opens one idea in an Orca editor tab, going to the main checkout's workspace for it; `folder` says where it is, an active one if left out. */
     'ideas.open': {
       input: { workspaceId: string; file: string; folder?: 'active' | 'done' }
       output: { status: 'opened' }
