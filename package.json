@@ -1,6 +1,7 @@
 {
   "name": "lo-edea",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "orca plugin dev watch . --check",

@@ -4,6 +4,27 @@ An [Orca](https://github.com/stablyai/orca) sidebar panel that watches `docs/ide
 
 Agents that Orca launches get three tools (MCP server `lo-edea`) for the project they are working in: `add_idea` saves an idea, `mark_idea` says it is being built or ready to check, and `finish_idea` moves a checked one to `docs/ideas/done/`.
 
+## Install
+
+You need macOS 15 or later, Orca 1.4.321 or later, `jq`, and a Node that runs TypeScript files as they are (22.18 or later, or 23.6 or later).
+
+`orca-plugin.json` holds two full paths that fit only the author's Mac: the one to `node` and the one to `src/mcp.ts`. Orca offers no way to make them relative, so clone the repository to where it will stay and set both before you load it. If you skip this, agents do not get the three tools.
+
+```sh
+git clone https://github.com/tal/lo-edea.git
+cd lo-edea
+jq --arg node "$(command -v node)" --arg mcp "$PWD/src/mcp.ts" \
+  '.contributes.mcpServers[0] |= (.command = $node | .args = [$mcp])' \
+  orca-plugin.json > orca-plugin.json.new && mv orca-plugin.json.new orca-plugin.json
+orca plugin dev load .
+```
+
+The last command stops and prints the access the plugin wants plus a fingerprint. If you agree, run it again with that fingerprint: `orca plugin dev load . --approve <fingerprint>`.
+
+- `orca plugin install tal/lo-edea` skips the step with the paths, so do not use it.
+- Set the paths again if you move the folder or your Node, for example when a version manager switches versions.
+- `orca plugin dev unload .` removes the plugin from Orca.
+
 ## Develop
 
 ```sh
@@ -89,9 +110,13 @@ The first `bun run dev` stops and prints the access the plugin wants plus a fing
 - **New panel files:** add each module that the page loads to the `modulepreload` list in `src/panel/index.html`, or the panel stays empty for longer. A test compares the two.
 - **Capabilities:** `workspace:read` finds the focused workspace; `workspace:write` opens a file in the editor and shows an agent's terminal; `agent:launch` starts the agent.
 - **Idle workers:** Orca stops a worker after about 5 idle minutes, watcher included. The open panel asks again every minute, which keeps it alive.
-- **MCP paths:** `orca-plugin.json` names this Mac's `node` and this folder in full, because Orca starts MCP commands in the agent's project and offers no way to point at the plugin's folder. Change both if the folder moves or the plugin is published.
+- **MCP paths:** `orca-plugin.json` names this Mac's `node` and this folder in full, because Orca starts MCP commands in the agent's project and offers no way to point at the plugin's folder. Change both if the folder moves; [Install](#install) has the command.
 - **`LO_EDEA_PROGRAMS`:** when set, `claude`, `codex`, `orca` and `osascript` are looked for only in the folders it lists (separated like `PATH`). The tests use it to stay away from the real ones.
 - **Limits:** local workspaces only (no SSH), and only `.md` files directly inside `docs/ideas/` and `docs/ideas/done/`. An idea that an agent adds has no progress bar, as the panel first sees it when its file is saved.
 - **`orca plugin inspect .`** fails while `node_modules/` exists, because it refuses symlinks. Dev loading skips that folder.
 
 Authoring guide for your Orca version: `orca skills get orca-plugin-authoring`.
+
+## License
+
+[MIT](LICENSE). The Geist font (`src/panel/fonts/`) is under the SIL Open Font License, and the Lucide icons are under the ISC license.

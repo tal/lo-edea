@@ -3,6 +3,7 @@
   "id": "lo-edea",
   "name": "Lo-Edea",
   "version": "0.1.0",
+  "license": "MIT",
   "description": "A sidebar panel that watches docs/ideas/ in the focused workspace, and a tool that lets agents add ideas to it.",
   "engines": {
     "orca": ">=1.4.321"
