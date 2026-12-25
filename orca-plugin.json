@@ -15,7 +15,10 @@
       {
         "id": "ideas",
         "title": "Ideas",
-        "icon": "lightbulb",
+        "icon": {
+          "path": "M2 16 C5 7 16 -2 16 7 C16 17 5 26 6 15 C7 5 21 5 20 14 C19 22 11 19 11 13 M19 17 L22 20",
+          "mode": "stroke"
+        },
         "entry": "src/panel/index.html"
       }
     ],
