@@ -7,6 +7,7 @@ history:
   - { at: 2026-12-25T13:20:21-05:00, event: ready, note: "Panel rebuilt as an HTML page, tidied up, with a right-click menu and double-click to edit. 139 tests pass and it draws in Orca. For you to try there: the menu, double click, and whether filters survive a restart of Orca." }
   - { at: 2026-12-25T13:26:04-05:00, event: building, note: "Tal asked for the bar to count everything, done ideas too. Adding a green chunk for done." }
   - { at: 2026-12-25T13:27:24-05:00, event: ready, note: "The bar now has a green chunk for all done ideas, of any age, and the numbers are inside it. 140 tests pass and it draws in Orca. Still to try there: the menu, double click, and whether filters survive a restart of Orca." }
+  - { at: 2026-12-25T16:18:59-05:00, event: done }
 ---
 # rebuild with html 🔨🌐
 
