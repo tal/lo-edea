@@ -15,6 +15,7 @@ import { watchIdeas } from './watcher.ts'
 
 /** Naming a tab takes half a second. */
 const TAB_NAME_LIMIT_MS = 5_000
+const COPY_LIMIT_MS = 5_000
 
 let jobs: IdeaJobs | null = null
 let current: { workspaceId: string; path: string; watchers: { close(): void }[] } | null = null
@@ -115,6 +116,12 @@ async function openFile(orca: OrcaWorkerApi, workspaceId: string, place: Place, 
   const target = await workspaceWithIdeas(orca, workspaceId, place)
   if (target !== workspaceId) await orca.host.call('workspace.open', { workspaceId: target })
   await orca.host.call('editor.open', { workspaceId: target, path })
+}
+
+/** Orca gives plugins no clipboard. Not `pbcopy`, which garbles `ü` and the like unless the environment names UTF-8. */
+async function copyText(text: string): Promise<void> {
+  const script = ['on run argv', 'set the clipboard to item 1 of argv', 'end run'].flatMap((line) => ['-e', line])
+  await runProgram('osascript', [...script, text], AbortSignal.timeout(COPY_LIMIT_MS))
 }
 
 /** `send` marks it as well. This is for when that mark does not reach the agent's MCP server. */
@@ -235,6 +242,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     return ideaJobs.use(place.checkout, file, () => act(place.checkout, place))
   }
 
+  /** As `withIdea`, for done ideas too; `path` is relative to the main checkout. */
+  async function withFile<T>(
+    { workspaceId, file, folder = 'active' }: { workspaceId: string; file: string; folder?: 'active' | 'done' },
+    act: (place: Place, path: string) => Promise<T>
+  ): Promise<T> {
+    if (folder === 'active') return withIdea({ workspaceId, file }, (_checkout, place) => act(place, `${IDEAS_FOLDER}/${file}`))
+    // Done ideas keep their names, so this one has nothing to wait for, not even an active idea with the same name.
+    requireIdeaFile(file)
+    return act(await placeOfIdeas(orca, workspaceId), `${IDEAS_FOLDER}/${DONE_FOLDER}/${file}`)
+  }
+
   orca.panels.handle('ideas.list', () => list(orca, ideaJobs))
 
   orca.panels.handle('ideas.add', async ({ workspaceId, text, id }) => ({
@@ -278,17 +296,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   )
 
-  orca.panels.handle('ideas.open', async (idea) => {
-    const { workspaceId, file, folder = 'active' } = idea
-    const open = async (place: Place, path: string) => {
-      await openFile(orca, workspaceId, place, path)
+  orca.panels.handle('ideas.open', (idea) =>
+    withFile(idea, async (place, path) => {
+      await openFile(orca, idea.workspaceId, place, path)
       return { status: 'opened' as const }
-    }
-    if (folder === 'active') return withIdea(idea, (_checkout, place) => open(place, `${IDEAS_FOLDER}/${file}`))
-    // Done ideas keep their names, so this one has nothing to wait for, not even an active idea with the same name.
-    requireIdeaFile(file)
-    return open(await placeOfIdeas(orca, workspaceId), `${IDEAS_FOLDER}/${DONE_FOLDER}/${file}`)
-  })
+    })
+  )
+
+  orca.panels.handle('ideas.copyPath', (idea) =>
+    withFile(idea, async ({ checkout }, path) => {
+      const full = join(checkout, path)
+      // Fails here, rather than copying the path of an idea that is gone.
+      await stat(full)
+      await copyText(full)
+      return { status: 'copied' as const }
+    })
+  )
 }
 
 /** Orca waits up to 2 seconds for this. */

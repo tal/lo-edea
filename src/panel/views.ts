@@ -33,6 +33,7 @@ export type Actions = {
   doublePress(row: Row): void
   collapse(row: Row): void
   open(row: Row): void
+  copyPath(row: Row): void
   act(action: Act, row: Row): void
   /** Shows the question in the idea itself. */
   askDelete(row: Row): void
@@ -307,7 +308,7 @@ function ideaRow(scene: Scene, row: Row): VNode {
   )
 }
 
-/** The same things to do as the buttons in an idea, without expanding it. */
+/** The same things to do as the buttons in an idea, without expanding it, and copying its path. */
 function menu(scene: Scene): VNode | null {
   const { state, actions } = scene
   const row = state.menu ? findRow(state, state.menu.key) : undefined
@@ -348,6 +349,7 @@ function menu(scene: Scene): VNode | null {
     },
     row.folder === 'active' && row.idea.state === 'ready' ? item('check', 'Done', act('finish')) : null,
     item('edit', 'Edit', () => actions.open(row), { off: offWhileNaming(row) }),
+    item('copy', 'Copy path', () => actions.copyPath(row), { off: offWhileNaming(row) }),
     ...(row.folder === 'active'
       ? [
           item('search', 'Refine', act('refine')),

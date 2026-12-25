@@ -127,6 +127,21 @@ test('opens an idea, and nothing outside docs/ideas/', async () => {
   assert.equal(running.host.callsOf('editor.open').length, 1)
 })
 
+test('copies the full path of an active or done idea, and of nothing else', async () => {
+  await mkdir(ideaPath('done'), { recursive: true })
+  for (const file of ['föhn.md', 'done/one.md']) await writeFile(ideaPath(file), '# One')
+  await writeFile(join(checkout, 'README.md'), 'not an idea')
+  // Stands in for the real one, to keep out of the real clipboard.
+  await program('osascript', `for last; do :; done; echo "$last" >> "${programs}/copied"`)
+  const running = await start()
+  const copy = (file: string, folder?: 'active' | 'done') => running.request('ideas.copyPath', { workspaceId: 'w1', file, folder })
+  assert.deepEqual(await copy('föhn.md'), { status: 'copied' })
+  await copy('one.md', 'done')
+  await assert.rejects(copy('gone.md'))
+  await assert.rejects(copy('../../README.md'))
+  assert.equal(await readFile(join(programs, 'copied'), 'utf8'), `${ideaPath('föhn.md')}\n${ideaPath('done/one.md')}\n`)
+})
+
 test('adds an idea, creating docs/ideas/, and never overwrites one', async () => {
   const running = await start()
   const add = () => running.request('ideas.add', { workspaceId: 'w1', text: " Don't lose\nsonar! ", id: 'a1' })
@@ -213,7 +228,7 @@ test('renames a long file name without holding up the list, and refuses to act o
     return view.status === 'ready' && view.ideas.map(({ file, naming }) => [file, naming])
   }
   assert.deepEqual(await list(), [[long, 'running']])
-  for (const name of ['ideas.archive', 'ideas.delete', 'ideas.open', 'ideas.refine', 'ideas.send'] as const) {
+  for (const name of ['ideas.archive', 'ideas.copyPath', 'ideas.delete', 'ideas.open', 'ideas.refine', 'ideas.send'] as const) {
     await assert.rejects(running.request(name, { workspaceId: 'w1', file: long }), isConflict)
   }
   assert.deepEqual(running.host.callsOf('agent.launch'), [])

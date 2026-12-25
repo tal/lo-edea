@@ -366,7 +366,7 @@ test('an idea that is being renamed has a bar and nothing to do with it, until i
   hands.pressRow(0)
   assert.deepEqual(ideaButtons(), ['Edit (off)', 'Refine (off)', 'Send to agent (off)', 'Archive (off)', 'Delete (off)'])
   hands.rightPress(hands.row(0))
-  assert.deepEqual(menuItems(), ['Edit (off)', 'Refine (off)', 'Send to agent (off)', 'Archive (off)', 'Delete… (off)'])
+  assert.deepEqual(menuItems(), ['Edit (off)', 'Copy path (off)', 'Refine (off)', 'Send to agent (off)', 'Archive (off)', 'Delete… (off)'])
   hands.key('Escape')
   hands.doublePressRow(0)
   await fake.settled()
@@ -510,7 +510,7 @@ test('a done idea says when it was finished and only offers to open its file', a
   assert.deepEqual(ideaButtons(), ['Edit'])
   hands.press('Edit')
   hands.rightPress(hands.row(0))
-  assert.deepEqual(menuItems(), ['Edit'])
+  assert.deepEqual(menuItems(), ['Edit', 'Copy path'])
   hands.key('Escape')
   hands.doublePressRow(0)
   assert.deepEqual(fake.callsOf('ideas.open'), Array(2).fill({ workspaceId: 'w1', file: 'dish.md', folder: 'done' }))
@@ -792,7 +792,7 @@ test('the right-click menu does what the buttons do, without expanding the idea'
   await open(twoIdeas())
   for (const [name, item] of [['ideas.open', 'Edit'], ['ideas.refine', 'Refine'], ['ideas.send', 'Send to agent'], ['ideas.archive', 'Archive']] as const) {
     hands.rightPress(hands.row(0))
-    assert.deepEqual(menuItems(), ['Edit', 'Refine', 'Send to agent', 'Archive', 'Delete…'])
+    assert.deepEqual(menuItems(), ['Edit', 'Copy path', 'Refine', 'Send to agent', 'Archive', 'Delete…'])
     hands.press(item)
     assert.deepEqual([menuItems(), ideaButtons()], [[], []])
     await fake.settled()
@@ -804,6 +804,24 @@ test('the right-click menu does what the buttons do, without expanding the idea'
   hands.press('Delete')
   await fake.settled()
   assert.deepEqual(titles(), [])
+})
+
+test('Copy path in the menu asks for the file in its own folder, and says so when that fails', async () => {
+  let copy: Requests['ideas.copyPath'] = () => ({ status: 'copied' })
+  await open({ 'ideas.list': mixed, 'ideas.copyPath': (input) => copy!(input) })
+  const copyFirst = async () => {
+    hands.rightPress(hands.row(0))
+    hands.press('Copy path')
+    await fake.settled()
+  }
+  hands.pressRow(0)
+  await copyFirst()
+  assert.deepEqual([menuItems(), problem(), hands.row(0).getAttribute('aria-expanded')], [[], null, 'true'])
+  toggle('Normal', 'Building', 'Ready', 'Done')
+  copy = failing('no clipboard')
+  await copyFirst()
+  assert.deepEqual(fake.callsOf('ideas.copyPath').map((input) => (input as { folder: string }).folder), ['active', 'done'])
+  assert.match(problem()!, /copy the path of dish\.md: no clipboard/)
 })
 
 test('the menu of a ready idea has Done, and using a menu leaves another expanded idea alone', async () => {
@@ -826,7 +844,7 @@ test('the menu works by keyboard, and closes by Escape, a press elsewhere and wh
     hands.key(key)
     return focused()
   })
-  assert.deepEqual([visited, root.querySelector('.menu')!.getAttribute('role')], [['Refine', 'Edit', 'Delete…', 'Edit', 'Delete…'], 'menu'])
+  assert.deepEqual([visited, root.querySelector('.menu')!.getAttribute('role')], [['Copy path', 'Edit', 'Delete…', 'Edit', 'Delete…'], 'menu'])
   hands.key('Escape')
   assert.deepEqual([menuItems(), root.ownerDocument.activeElement], [[], hands.row(0)])
 
@@ -834,7 +852,7 @@ test('the menu works by keyboard, and closes by Escape, a press elsewhere and wh
   const pointerDown = (target: Element) => target.dispatchEvent(new Event('pointerdown', { bubbles: true }))
   hands.rightPress(hands.row(0))
   pointerDown(hands.all('[role=menuitem]')[1]!)
-  assert.equal(menuItems().length, 5)
+  assert.equal(menuItems().length, 6)
   pointerDown(root.querySelector('h2')!)
   assert.deepEqual(menuItems(), [])
 

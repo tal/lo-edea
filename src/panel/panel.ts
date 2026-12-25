@@ -137,12 +137,16 @@ export function startPanel(root: HTMLElement, orca: PanelOrca, store: Store): ()
     }
   }
 
-  async function open({ workspaceId, idea, folder }: Row): Promise<void> {
+  const open = (row: Row): Promise<void> => withFile(row, 'ideas.open', 'open')
+  const copyPath = (row: Row): Promise<void> => withFile(row, 'ideas.copyPath', 'copy the path of')
+
+  /** For what leaves the idea as it is; `what` is for the message when it fails. */
+  async function withFile({ workspaceId, idea, folder }: Row, request: 'ideas.open' | 'ideas.copyPath', what: string): Promise<void> {
     try {
-      await plugin.request('ideas.open', { workspaceId, file: idea.file, folder })
+      await plugin.request(request, { workspaceId, file: idea.file, folder })
       change({ problem: null })
     } catch (error) {
-      report(`Could not open ${idea.file}: ${messageOf(error)}`)
+      report(`Could not ${what} ${idea.file}: ${messageOf(error)}`)
     }
   }
 
@@ -270,6 +274,7 @@ export function startPanel(root: HTMLElement, orca: PanelOrca, store: Store): ()
       focus(focusName.row(row.key))
     },
     open: (row) => void open(row),
+    copyPath: (row) => void copyPath(row),
     act: (action, row) => void act(action, row),
     askDelete(row) {
       change({ expanded: { key: row.key, step: 'confirm-delete' } })

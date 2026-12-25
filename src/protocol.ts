@@ -78,6 +78,11 @@ declare module 'orca' {
       input: { workspaceId: string; file: string; folder?: 'active' | 'done' }
       output: { status: 'opened' }
     }
+    /** Puts the full path of one idea's file on the clipboard; `folder` is as for `ideas.open`. */
+    'ideas.copyPath': {
+      input: { workspaceId: string; file: string; folder?: 'active' | 'done' }
+      output: { status: 'copied' }
+    }
   }
   interface PluginPanelEvents {
     /** Something under docs/ideas/ or an idea's state changed, or its `naming` ended: ask for `ideas.list` again. */
