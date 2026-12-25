@@ -7,10 +7,12 @@
     "types": "orca plugin types .",
     "typecheck": "tsc -p .",
     "test": "orca plugin test .",
-    "check": "orca plugin validate . && orca plugin check ."
+    "check": "orca plugin validate . && orca plugin check .",
+    "shots": "node scripts/shots.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "happy-dom": "^21.0.4",
     "typescript": "^7.1.2",
     "yaml": "^2.9.1"
   }

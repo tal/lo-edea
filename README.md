@@ -1,33 +1,40 @@
 # Lo-Edea
 
-An [Orca](https://github.com/stablyai/orca) sidebar panel that watches `docs/ideas/` in the focused workspace. Lists every `.md` file there as `🌧️💧 slug: title`, newest first; press one to expand it. The slug is the file name without `.md`; the 2-3 emojis are the ones that end the file's heading. Type in the field at the top and press Enter to add one. An expanded idea has buttons to edit it, refine it, send it to an agent, archive it, or delete it. An idea that an agent is building has a hammer and a yellow border; one that is ready for you to check has a check mark, a border in the accent color and a Done button. Press an expanded idea to shrink it again, or, while an agent is building it, to go to that agent's pane; such an idea has a collapse button instead. The bar above the list has a chunk per state in the same colors, as wide as its share of the ideas, with their number under it. The buttons above the bar each show or hide one kind of idea: normal, building, ready, or done in the last n days.
+An [Orca](https://github.com/stablyai/orca) sidebar panel that watches `docs/ideas/` in the focused workspace. Lists every `.md` file there as `🌧️💧 slug: title`, newest first; press one to expand it. The slug is the file name without `.md`; the 2-3 emojis are the ones that end the file's heading. Type in the field at the top and press Enter to add one. An expanded idea has buttons to edit it, refine it, send it to an agent, archive it, or delete it; a right click on any idea offers the same without expanding it, and a double click opens its file. An idea that an agent is building has a hammer and a yellow border; one that is ready for you to check has a check mark, a border in the accent color and a Done button. Press an expanded idea to shrink it again, or, while an agent is building it, to go to that agent's pane; such an idea has a collapse button instead. The bar above the list has a chunk per state in the same colors, and a green one for done ideas, each as wide as its share of the ideas, with their number in it. The buttons above the bar each show or hide one kind of idea: normal, building, ready, or done in the last n days.
 
 Agents that Orca launches get three tools (MCP server `lo-edea`) for the project they are working in: `add_idea` saves an idea, `mark_idea` says it is being built or ready to check, and `finish_idea` moves a checked one to `docs/ideas/done/`.
 
 ## Develop
 
 ```sh
-bun install         # TypeScript and Node typings for type checking, and a YAML parser for the tests
+bun install         # for type checking and the tests only: TypeScript, Node typings, a YAML parser and a DOM
 bun run types       # writes .orca/types/ (git-ignored); needed on a fresh clone
 bun run dev         # loads this folder into Orca, reloads on save; Ctrl-C unloads it
 ```
 
-The first `bun run dev` stops and prints the access the plugin wants plus a fingerprint. Run it again with that fingerprint: `bun run dev --approve <fingerprint>`. Changing `capabilities` asks again.
+The first `bun run dev` stops and prints the access the plugin wants plus a fingerprint. Run it again with that fingerprint: `bun run dev --approve <fingerprint>`. Changing `capabilities` asks again, and so did moving the panel to another file.
 
 | Command | Does |
 | --- | --- |
 | `bun run typecheck` | Type-checks. Orca only strips types when it loads the plugin, so it never does this for you |
-| `bun run test` | Runs `src/*.test.ts(x)` in Node with Orca's test kit |
-| `bun run check` | Validates the manifest and renders the panel in each `src/panel.check.ts` scenario |
+| `bun run test` | Runs the `*.test.ts` files under `src/` in Node with Orca's test kit |
+| `bun run check` | Validates the manifest. Orca renders only panels made of its own components here, not this one |
+| `bun run shots [scene…]` | Saves a PNG of the panel in each of `src/panel/scenes.ts`, light, dark and narrow, to `.orca/shots/scenes/` (git-ignored). Uses a hidden Google Chrome with its own empty profile; `CHROME` names another one |
 | `orca plugin logs local.lo-edea` | Prints what the worker logged |
-| `orca plugin shot local.lo-edea` | Saves a PNG of the panel as Orca draws it |
+| `orca plugin shot local.lo-edea` | Saves a PNG of the panel as Orca shows it now. It cannot press anything in an HTML panel first |
 
 ## Layout
 
 | File | Role |
 | --- | --- |
 | `orca-plugin.json` | Manifest: panel, worker, capabilities |
-| `src/panel.tsx` | The panel, in Orca's own components (no DOM, no hooks) |
+| `src/panel/index.html`, `panel.css` | The panel's page and its looks, in Orca's theme colors |
+| `src/panel/main.ts`, `panel.ts` | Starts the panel; what it knows, asks the worker and does when something is pressed |
+| `src/panel/views.ts`, `icons.ts` | What it draws |
+| `src/panel/dom.ts` | Updates the page to match, and the only place that writes to it |
+| `src/panel/state.ts`, `storage.ts` | Filters, counts and titles; what is kept in `localStorage` |
+| `src/panel/scenes.ts`, `fake-orca.ts` | Example states with a stand-in for Orca, for the tests and `bun run shots` |
+| `scripts/shots.ts` | `bun run shots` |
 | `src/worker.ts` | Node process: finds the focused workspace, answers the panel |
 | `src/watcher.ts` | File watching |
 | `src/mcp.ts` | MCP server for agents; each agent runs its own copy |
@@ -40,7 +47,7 @@ The first `bun run dev` stops and prints the access the plugin wants plus a fing
 | `src/models.ts` | The models: Haiku through `claude`, Luna through `codex` |
 | `src/programs.ts` | Finds and runs command-line programs |
 | `src/protocol.ts` | Types for the messages between panel and worker |
-| `fixtures/` | Fake checkouts for `bun run check` |
+| `fixtures/` | Fake checkouts for the panel test that uses the real worker |
 
 ## Good to know
 
@@ -61,12 +68,16 @@ The first `bun run dev` stops and prints the access the plugin wants plus a fing
 - **When an entry cannot be written**, because `history:` or the front matter was edited into something else or the file is not UTF-8, the file stays as it is and the action still goes through. `orca plugin logs` or the agent's answer says why. Deleting an idea is not logged.
 - **An agent that ends** takes its `building` marks along: its MCP server ends with it and clears them. If that was killed outright, the panel notices at its next refresh, within a minute. Either way the history gets a `stopped`. A `ready` idea stays ready.
 - **Done:** press Done on a ready idea, or tell the agent it is good and it calls `finish_idea`. Both move the file to `docs/ideas/done/`, which the panel lists only while the Done filter is on.
-- **Filters** go on and off separately; at first all but Done are on. Each workspace keeps its own choice, also after Orca restarts. The number beside "Ideas" counts what the filters show; the colored bar always counts all active ideas. Adding an idea turns Normal on, so that it shows. A done idea only has an Edit button, and listing it never changes its file.
+- **Filters** go on and off separately; at first all but Done are on. Each workspace keeps its own choice, also after Orca restarts. The number beside "Ideas" counts what the filters show; the colored bar always counts all ideas, done ones of any age included. Adding an idea turns Normal on, so that it shows. A done idea only has an Edit button, and listing it never changes its file.
 - **Done in the last n days** means at most n × 24 hours ago. While the field holds anything but a whole number from 1, the last good number counts.
 - **When an idea was done** comes from the last `done` in its history. Without one, as in files from before there was history, it is when the file system last recorded a change to the file (`ctime`), which moving it to `done/` sets. That is a guess: editing such a file or cloning the project makes it look finished at that moment.
 - **Archive** moves the file to `docs/ideas/archive/`, which the panel does not list. A taken name gets `-2`, never an overwrite.
 - **Delete** asks first, then moves the file to the Trash with `/usr/bin/trash`, so it needs macOS 15 or later.
-- **No right-click menu:** Orca's panel components do not offer one (checked in 1.4.321), hence the buttons inside the expanded idea.
+- **Right-click menu:** Done, Edit, Refine, Send to agent, Archive and Delete, whichever the idea has buttons for. Also by keyboard: arrow keys, Enter, Escape.
+- **Double click** opens the idea's file and leaves the idea expanded. A mouse press on an expanded idea that is being built therefore waits 0.3 s before it goes to the agent; Enter does not.
+- **Text is only text:** ideas, notes and error messages reach the page as text nodes and attribute values, never as HTML. Keep it so: no `innerHTML`.
+- **What the panel keeps:** each workspace's filters and a half-typed idea, in the page's `localStorage`. Orca's own storage for plugins would need another capability.
+- **Not Orca's own:** Orca hands a panel its theme colors, but no yellow, green, icons or font. The two colors are copied from Orca 1.4.321, the icons are from [Lucide](https://lucide.dev) (ISC), and the font is Geist (`src/panel/fonts/`, OFL).
 - **Testing live updates:** use another project. Orca reloads the plugin when any file in this folder changes, `docs/ideas/` included, which refreshes the panel by itself.
 - **Capabilities:** `workspace:read` finds the focused workspace; `workspace:write` opens a file in the editor and shows an agent's terminal; `agent:launch` starts the agent.
 - **Idle workers:** Orca stops a worker after about 5 idle minutes, watcher included. The open panel asks again every minute, which keeps it alive.

@@ -1,4 +1,4 @@
-// The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
+// The panel <-> worker contract, declared once: src/panel/ and src/worker.ts both read it.
 
 export type Idea = {
   /** File name inside docs/ideas/, such as `have-radar-and-sonar.md`. */
