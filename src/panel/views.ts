@@ -44,8 +44,8 @@ export type Actions = {
 /** `now` and `locale` are for the relative times. */
 export type Scene = { state: State; actions: Actions; now: number; locale: string }
 
-/** Names an element that `panel.ts` may give the focus. */
-export const focusName = { row: (key: string) => `row ${key}`, delete: 'delete', cancel: 'cancel' } as const
+/** Names an element that `panel.ts` may give the focus. Other buttons go by what they say. */
+export const focusName = { row: (key: string) => `row ${key}`, delete: 'delete', cancel: 'cancel', newIdea: 'new idea', days: 'days' } as const
 
 const LOOKS: Record<IdeaState, { icon: IconName; says?: string }> = {
   normal: { icon: 'lightbulb' },
@@ -53,28 +53,32 @@ const LOOKS: Record<IdeaState, { icon: IconName; says?: string }> = {
   ready: { icon: 'check', says: 'Ready to check' }
 }
 
-/** The value of a `disabled` attribute. */
-const off = (condition: unknown): string | null => (condition ? '' : null)
+/**
+ * Why a button does nothing now. `busy`: something is being done with its idea. That can end within a blink, so such a
+ * button keeps the focus, which a browser takes from one that is really disabled.
+ */
+type Off = 'disabled' | 'busy' | null
+const offProps = (off: Off = null) => ({ disabled: off === 'disabled' ? '' : null, 'aria-disabled': off === 'busy' ? 'true' : null })
 
-type ButtonLook = { icon?: IconName; look?: 'outline' | 'solid'; tone?: 'danger'; title?: string; disabled?: string | null; focus?: string }
-const button = (text: string, onPress: () => void, { icon: name, look = 'outline', tone, title, disabled, focus }: ButtonLook = {}): VNode =>
+type ButtonLook = { icon?: IconName; look?: 'outline' | 'solid'; tone?: 'danger'; title?: string; off?: Off; focus?: string }
+const button = (text: string, onPress: () => void, { icon: name, look = 'outline', tone, title, off, focus }: ButtonLook = {}): VNode =>
   h(
     'button',
-    { type: 'button', class: `button ${look}`, 'data-tone': tone, 'data-focus': focus, title, disabled, on: { click: onPress } },
+    { type: 'button', class: `button ${look}`, 'data-tone': tone, 'data-focus': focus ?? text, title, ...offProps(off), on: { click: onPress } },
     name ? icon(name) : null,
     text
   )
-const iconButton = (name: IconName, label: string, onPress: () => void, { look, tone, disabled, focus }: Omit<ButtonLook, 'icon' | 'title'> = {}): VNode =>
+const iconButton = (name: IconName, label: string, onPress: () => void, { look, tone, off, focus }: Omit<ButtonLook, 'icon' | 'title'> = {}): VNode =>
   h(
     'button',
     {
       type: 'button',
       class: `button square ${look ?? 'ghost'}`,
       'data-tone': tone,
-      'data-focus': focus,
+      'data-focus': focus ?? label,
       'aria-label': label,
       title: label,
-      disabled,
+      ...offProps(off),
       on: { click: onPress }
     },
     icon(name)
@@ -82,7 +86,7 @@ const iconButton = (name: IconName, label: string, onPress: () => void, { look, 
 
 /** Moves the focus with the arrow keys, Home and End through the buttons of `event`'s element. */
 function arrowKeys(event: KeyboardEvent, back: 'ArrowLeft' | 'ArrowUp', forward: 'ArrowRight' | 'ArrowDown'): void {
-  const buttons = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('button:not([disabled])')]
+  const buttons = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('button:not([disabled], [aria-disabled])')]
   const at = buttons.indexOf(event.target as HTMLButtonElement)
   const to = { [back]: at - 1, [forward]: at + 1, Home: 0, End: buttons.length - 1 }[event.key]
   if (to === undefined || buttons.length === 0) return
@@ -98,6 +102,7 @@ function newIdeaField({ state, actions }: Scene, workspaceId: string): VNode {
       class: 'field',
       type: 'text',
       'aria-label': 'New idea',
+      'data-focus': focusName.newIdea,
       placeholder: 'New idea…',
       maxlength: '2000',
       value: state.draft,
@@ -109,7 +114,7 @@ function newIdeaField({ state, actions }: Scene, workspaceId: string): VNode {
         }
       }
     }),
-    iconButton('add', 'Add idea', () => actions.add(workspaceId), { disabled: off(!state.draft.trim()) })
+    iconButton('add', 'Add idea', () => actions.add(workspaceId), { off: state.draft.trim() ? null : 'disabled' })
   )
 }
 
@@ -128,6 +133,7 @@ function filterButtons({ state, actions }: Scene, workspaceId: string): VNode {
           type: 'button',
           class: 'button filter',
           'data-kind': kind,
+          'data-focus': KIND_NAMES[kind],
           'aria-pressed': now === 'on' ? 'true' : 'false',
           title: `${now === 'on' ? 'Hide' : 'Show'} ${kind} ideas`,
           on: { click: () => actions.toggleKind(workspaceId, kind) }
@@ -149,6 +155,7 @@ function daysField({ state, actions }: Scene, workspaceId: string): VNode {
       type: 'text',
       inputmode: 'numeric',
       'aria-label': 'Days',
+      'data-focus': focusName.days,
       maxlength: '5',
       value: text,
       'aria-invalid': parseDays(text) === null ? 'true' : null,
@@ -189,14 +196,15 @@ function savingRow({ id, text }: NewIdea): VNode {
 }
 
 const isNaming = (row: Row): boolean => row.folder === 'active' && row.idea.naming === 'running'
-const isBusy = (state: State, row: Row): boolean => isNaming(row) || state.acting === 'working'
+const offWhile = (state: State, row: Row): Off => (isNaming(row) ? 'disabled' : state.acting.includes(row.key) ? 'busy' : null)
+const offWhileNaming = (row: Row): Off => (isNaming(row) ? 'disabled' : null)
 
 function ideaButtons({ state, actions }: Scene, row: Row): VNode {
-  const disabled = off(isBusy(state, row))
-  const edit = button('Edit', () => actions.open(row), { icon: 'edit', disabled: off(isNaming(row)) })
+  const off = offWhile(state, row)
+  const edit = button('Edit', () => actions.open(row), { icon: 'edit', off: offWhileNaming(row) })
   // A done idea is only for looking back, so the one thing to do with it is open its file.
   if (row.folder === 'done') return h('div', { class: 'actions' }, edit)
-  const small = { look: 'outline', disabled } as const
+  const small = { look: 'outline', off } as const
   return h(
     'div',
     { class: 'actions' },
@@ -208,19 +216,19 @@ function ideaButtons({ state, actions }: Scene, row: Row): VNode {
             icon: 'check',
             look: 'solid',
             title: 'You checked it and it is good: move it to docs/ideas/done/',
-            disabled
+            off
           })
         : null,
       edit,
       button('Refine', () => actions.act('refine', row), {
         icon: 'search',
         title: 'Start a new Claude that searches the code and asks what you meant',
-        disabled
+        off
       }),
       button('Send to agent', () => actions.act('send', row), {
         icon: 'agent',
         title: 'Start a new Claude that plans this idea with you, then builds it',
-        disabled
+        off
       })
     ),
     h(
@@ -235,7 +243,7 @@ function ideaButtons({ state, actions }: Scene, row: Row): VNode {
 }
 
 function confirmDelete({ state, actions }: Scene, row: Row): VNode {
-  const disabled = off(isBusy(state, row))
+  const off = offWhile(state, row)
   return h(
     'div',
     { class: 'actions confirm', role: 'group', 'aria-label': 'Move this idea to the Trash?' },
@@ -243,8 +251,8 @@ function confirmDelete({ state, actions }: Scene, row: Row): VNode {
     h(
       'div',
       { class: 'small' },
-      button('Cancel', () => actions.keep(row), { disabled, focus: focusName.cancel }),
-      button('Delete', () => actions.act('delete', row), { look: 'solid', tone: 'danger', disabled })
+      button('Cancel', () => actions.keep(row), { off, focus: focusName.cancel }),
+      button('Delete', () => actions.act('delete', row), { look: 'solid', tone: 'danger', off })
     )
   )
 }
@@ -304,8 +312,8 @@ function menu(scene: Scene): VNode | null {
   const { state, actions } = scene
   const row = state.menu ? findRow(state, state.menu.key) : undefined
   if (!row) return null
-  const disabled = off(isBusy(state, row))
-  const item = (name: IconName, text: string, onPick: () => void, more: { disabled?: string | null; tone?: 'danger' } = { disabled }): VNode =>
+  const off = offWhile(state, row)
+  const item = (name: IconName, text: string, onPick: () => void, more: { off?: Off; tone?: 'danger' } = { off }): VNode =>
     h(
       'button',
       {
@@ -314,7 +322,7 @@ function menu(scene: Scene): VNode | null {
         role: 'menuitem',
         tabindex: '-1',
         'data-tone': more.tone,
-        disabled: more.disabled,
+        ...offProps(more.off),
         on: { click: () => actions.leaveMenu(onPick) }
       },
       icon(name),
@@ -339,14 +347,14 @@ function menu(scene: Scene): VNode | null {
       }
     },
     row.folder === 'active' && row.idea.state === 'ready' ? item('check', 'Done', act('finish')) : null,
-    item('edit', 'Edit', () => actions.open(row), { disabled: off(isNaming(row)) }),
+    item('edit', 'Edit', () => actions.open(row), { off: offWhileNaming(row) }),
     ...(row.folder === 'active'
       ? [
           item('search', 'Refine', act('refine')),
           item('agent', 'Send to agent', act('send')),
           h('div', { class: 'separator', role: 'separator' }),
           item('package', 'Archive', act('archive')),
-          item('delete', 'Delete…', () => actions.askDelete(row), { disabled, tone: 'danger' })
+          item('delete', 'Delete…', () => actions.askDelete(row), { off, tone: 'danger' })
         ]
       : [])
   )

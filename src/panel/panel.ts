@@ -1,9 +1,10 @@
 // The panel itself: asks the worker, keeps the state and does what the user presses. No build step:
 // Orca strips the types when the page loads this.
 import type { OrcaFrameApi } from 'orca/frame'
+import type { IdeasView } from '../protocol.ts'
 import { draw } from './dom.ts'
-import { filterOf, findRow, parseDays, withFilter, type Row, type State } from './state.ts'
-import { load, save, type Store } from './storage.ts'
+import { filterOf, findRow, followKey, listsOf, parseDays, withFilter, type Row, type State } from './state.ts'
+import { load, loadScreen, save, saveScreen, type Focused, type Store } from './storage.ts'
 import { focusName, panelView, type Act, type Actions } from './views.ts'
 
 /**
@@ -15,9 +16,12 @@ const REFRESH_MS = 60_000
 export const SECOND_CLICK_MS = 300
 
 /** The part of Orca's frame API that the panel uses. */
-export type PanelOrca = Pick<OrcaFrameApi, 'on' | 'plugin' | 'locale'>
+export type PanelOrca = Pick<OrcaFrameApi, 'on' | 'host' | 'plugin' | 'locale'>
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
+/** Null when no workspace has the focus. */
+const workspaceOf = (view: IdeasView): string | null => (view.status === 'no-workspace' ? null : view.workspaceId)
 
 /** Draws the panel into `root` until the returned function is called. */
 export function startPanel(root: HTMLElement, orca: PanelOrca, store: Store): () => void {
@@ -28,7 +32,7 @@ export function startPanel(root: HTMLElement, orca: PanelOrca, store: Store): ()
     problem: null,
     saving: [],
     expanded: null,
-    acting: 'idle',
+    acting: [],
     typedDays: null,
     menu: null,
     ...load(store)
@@ -39,12 +43,69 @@ export function startPanel(root: HTMLElement, orca: PanelOrca, store: Store): ()
     state = { ...state, ...next }
     save(store, was, state)
     draw(root, panelView({ state, actions, now: Date.now(), locale: orca.locale }))
+    remember()
   }
   const report = (text: string, until: 'refresh' | 'press' = 'refresh'): void => change({ problem: { text, until } })
 
-  function focus(name: string): void {
+  function focus(name: string, options?: FocusOptions): HTMLElement | undefined {
     // Not a selector, as the name holds a file name.
-    ;[...root.querySelectorAll<HTMLElement>('[data-focus]')].find((element) => element.dataset.focus === name)?.focus()
+    const found = [...root.querySelectorAll<HTMLElement>('[data-focus]')].find((element) => element.dataset.focus === name)
+    found?.focus(options)
+    return found
+  }
+  const isField = (element: Element | null | undefined): element is HTMLInputElement => element?.tagName === 'INPUT'
+
+  /** Null when the keyboard is elsewhere in Orca, so that a new page never takes it from there. */
+  function focused(): Focused | null {
+    const element = page.activeElement as HTMLElement | null
+    const name = element?.dataset?.focus
+    if (name === undefined || !page.hasFocus()) return null
+    return { name, cursor: isField(element) ? [element.selectionStart ?? 0, element.selectionEnd ?? 0] : null }
+  }
+
+  /** What the page before this one showed, until this one has shown that or something newer. */
+  let before = loadScreen(store)
+  /** Whether the view on screen is the worker's answer or still that of the page before. */
+  let source: 'before' | 'answer' = 'answer'
+
+  function remember(): void {
+    const { view, expanded, typedDays } = state
+    if (view.status === 'loading') return
+    saveScreen(store, { view, expanded, typedDays, scroll: page.documentElement.scrollTop, focused: focused() })
+  }
+
+  /** Goes on where the page before this one was, in that workspace only, with its own list or with `answer`. */
+  function resume(workspaceId: string | null, answer?: IdeasView): void {
+    const screen = before
+    before = null
+    if (!screen || workspaceOf(screen.view) !== workspaceId) return change(answer ? { view: answer } : {})
+    const { view, expanded, typedDays, scroll, focused: had } = screen
+    // First as it was, as an idea may have another name by now.
+    state = { ...state, view, expanded, typedDays }
+    if (!answer) source = 'before'
+    show(answer ?? view)
+    page.documentElement.scrollTop = scroll
+    if (!had) return
+    const field = focus(had.name, { preventScroll: true })
+    if (isField(field) && had.cursor) field.setSelectionRange(...had.cursor)
+  }
+
+  /** Puts a view on screen, following ideas that have another name in it. */
+  function show(view: IdeasView, more: Partial<State> = {}): void {
+    const was = state
+    const next: State = { ...state, ...more, view }
+    const follow = (key: string): string => followKey(was, next, key)
+    const name = focused()?.name
+    change({
+      ...more,
+      view,
+      expanded: state.expanded && { ...state.expanded, key: follow(state.expanded.key) },
+      menu: state.menu && { ...state.menu, key: follow(state.menu.key) }
+    })
+    // An idea with another name is another element, so the focus did not come along.
+    if (name === undefined || focused()) return
+    const row = listsOf(was).active.find(({ key }) => focusName.row(key) === name)
+    focus(row ? focusName.row(follow(row.key)) : name, { preventScroll: true })
   }
 
   let requests = 0
@@ -61,11 +122,17 @@ export function startPanel(root: HTMLElement, orca: PanelOrca, store: Store): ()
       const view = await plugin.request('ideas.list')
       // A newer request is on its way, maybe for another workspace.
       if (request !== requests) return latest
-      change({ view, problem: state.problem?.until === 'press' ? state.problem : null })
+      if (before) resume(workspaceOf(view), view)
+      else show(view, { problem: state.problem?.until === 'press' ? state.problem : null })
+      source = 'answer'
       // Otherwise it would come back along with its idea.
       if (state.menu && !findRow(state, state.menu.key)) change({ menu: null })
     } catch (error) {
       if (request !== requests) return latest
+      before = null
+      // Without an answer, nothing says that those ideas are still there.
+      if (source === 'before') change({ view: { status: 'loading' }, expanded: null, menu: null })
+      source = 'answer'
       report(messageOf(error))
     }
   }
@@ -104,8 +171,8 @@ export function startPanel(root: HTMLElement, orca: PanelOrca, store: Store): ()
   }
 
   async function act(action: Act, { workspaceId, key, idea }: Row): Promise<void> {
-    if (state.acting === 'working') return
-    change({ acting: 'working' })
+    if (state.acting.includes(key)) return
+    change({ acting: [...state.acting, key] })
     try {
       await plugin.request(`ideas.${action}`, { workspaceId, file: idea.file })
       // From the menu, another idea may be the expanded one.
@@ -114,7 +181,7 @@ export function startPanel(root: HTMLElement, orca: PanelOrca, store: Store): ()
     } catch (error) {
       report(`Could not ${action} ${idea.file}: ${messageOf(error)}`)
     } finally {
-      change({ acting: 'idle' })
+      change({ acting: state.acting.filter((one) => one !== key) })
     }
   }
 
@@ -135,6 +202,24 @@ export function startPanel(root: HTMLElement, orca: PanelOrca, store: Store): ()
       await refresh()
     } finally {
       going = 'idle'
+    }
+  }
+
+  /**
+   * Asks Orca itself which workspace has the focus: that takes a few milliseconds, also while the worker is starting.
+   * Until then the page stays empty, as "Looking for ideas" would only flash by.
+   */
+  async function continueFromBefore(): Promise<void> {
+    try {
+      const context = await orca.host.call('workspace.readContext')
+      // Unless the worker was faster.
+      if (before) resume(context?.workspaceId ?? null)
+    } catch (error) {
+      console.error(`cannot go on from the page before: ${messageOf(error)}`)
+      if (source === 'answer' && !before) return
+      before = null
+      source = 'answer'
+      change({ view: { status: 'loading' }, expanded: null, typedDays: null })
     }
   }
 
@@ -229,15 +314,20 @@ export function startPanel(root: HTMLElement, orca: PanelOrca, store: Store): ()
   page.addEventListener('scroll', closeMenu, { capture: true, signal })
   page.defaultView!.addEventListener('resize', closeMenu, { signal })
   page.defaultView!.addEventListener('blur', closeMenu, { signal })
+  for (const type of ['scrollend', 'focusin', 'focusout', 'selectionchange']) page.addEventListener(type, remember, { signal })
+  page.defaultView!.addEventListener('blur', remember, { signal })
   const subscriptions = [
-    orca.on('workspace.changed', () => {
-      change({ problem: null })
+    orca.on('workspace.changed', ({ context }) => {
+      const now = context?.workspaceId ?? null
+      // Orca also says this when a terminal opens, closes or gets another title, which is no reason to hide a message.
+      if (state.view.status !== 'loading' && workspaceOf(state.view) !== now) change({ problem: null })
       void refresh()
     }),
     plugin.on('ideas.changed', () => void refresh())
   ]
   const timer = setInterval(() => void refresh(), REFRESH_MS)
-  change({})
+  if (before) void continueFromBefore()
+  else change({})
   void refresh()
 
   return () => {

@@ -71,7 +71,7 @@ async function list(orca: OrcaWorkerApi, ideaJobs: IdeaJobs): Promise<IdeasView>
   }
   if (placeOf(workspace) === 'remote') {
     stopWatching()
-    return { status: 'remote', workspace: labelOf(workspace) }
+    return { status: 'remote', workspaceId: workspace.id, workspace: labelOf(workspace) }
   }
   // Watch first, then read: a change in between is posted rather than missed.
   const checkout = await mainCheckout(workspace.path)

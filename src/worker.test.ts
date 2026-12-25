@@ -114,7 +114,7 @@ test('notices docs/ideas/ being created, then watches inside it', async () => {
 
 test('does not read files for a workspace on another host', async () => {
   const running = await start('ssh:box')
-  assert.deepEqual(await running.request('ideas.list'), { status: 'remote', workspace: 'demo' })
+  assert.deepEqual(await running.request('ideas.list'), { status: 'remote', workspaceId: 'w1', workspace: 'demo' })
 })
 
 test('opens an idea, and nothing outside docs/ideas/', async () => {

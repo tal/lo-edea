@@ -8,7 +8,8 @@ export type Requests = { [K in Name]?: (input: PluginRequestInput<K>) => PluginR
 /** What the panel can hear: from Orca, and from the worker. */
 type Heard = 'workspace.changed' | 'ideas.changed'
 
-export function fakeOrca(requests: Requests) {
+/** `readContext` says which workspace has the focus, as Orca itself does. */
+export function fakeOrca(requests: Requests, readContext: () => { workspaceId?: string } | null | Promise<never> = () => null) {
   const calls: { name: string; input: unknown }[] = []
   const listeners = new Map<string, Set<(payload: unknown) => unknown>>()
   let open = 0
@@ -31,7 +32,14 @@ export function fakeOrca(requests: Requests) {
       open--
     }
   }
-  const orca: PanelOrca = { locale: 'en-US', on: on as PanelOrca['on'], plugin: { on, request } as unknown as PluginBridgeApi }
+  const host = {
+    async call(method: string): Promise<unknown> {
+      if (method !== 'workspace.readContext') throw new Error(`the panel has no use for ${method}`)
+      await null
+      return readContext()
+    }
+  }
+  const orca: PanelOrca = { host: host as unknown as PanelOrca['host'], locale: 'en-US', on: on as PanelOrca['on'], plugin: { on, request } as unknown as PluginBridgeApi }
 
   return {
     orca,
@@ -65,7 +73,7 @@ export function handsOn(root: HTMLElement) {
     return found
   }
   function mouse(target: HTMLElement, type: string, detail: number): void {
-    if (target.hasAttribute('disabled')) throw new Error(`"${nameOf(target)}" is off`)
+    if (target.hasAttribute('disabled') || target.hasAttribute('aria-disabled')) throw new Error(`"${nameOf(target)}" is off`)
     const { left, top } = target.getBoundingClientRect()
     target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail, clientX: left + 40, clientY: top + 20 }))
   }

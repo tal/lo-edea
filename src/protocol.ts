@@ -45,7 +45,7 @@ export type IdeasView =
   /** The workspace has no docs/ideas/ folder (yet: the worker watches for it). */
   | { status: 'missing-folder'; workspaceId: string; workspace: string }
   /** The workspace is on another host, where the worker cannot read files. */
-  | { status: 'remote'; workspace: string }
+  | { status: 'remote'; workspaceId: string; workspace: string }
   | { status: 'no-workspace' }
 
 declare module 'orca' {

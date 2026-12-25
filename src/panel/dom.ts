@@ -60,18 +60,24 @@ function update(element: Element, { props, children }: VNode): void {
   drawInto(element, children)
 }
 
+/** Where the browser can, without the element losing its focus and starting its animations over. */
+function place(parent: Element, node: Element | Text, before: ChildNode | null): void {
+  if (node.parentNode === parent && 'moveBefore' in parent) parent.moveBefore(node, before)
+  else parent.insertBefore(node, before)
+}
+
 function drawInto(parent: Element, children: Child[]): void {
   const wanted = children.flatMap((child, index) => (child === null ? [] : [{ child, id: idOf(child, index) }]))
   const ids = new Set(wanted.map(({ id }) => id))
-  const old = new Map<string, ChildNode>()
+  const old = new Map<string, Element | Text>()
   for (const node of [...parent.childNodes]) {
     const id = drawn.get(node)?.id
-    if (id !== undefined && ids.has(id)) old.set(id, node)
+    if (id !== undefined && ids.has(id)) old.set(id, node as Element | Text)
     else node.remove()
   }
   wanted.forEach(({ child, id }, index) => {
     const node = old.get(id) ?? create(parent, child, id)
-    if (parent.childNodes[index] !== node) parent.insertBefore(node, parent.childNodes[index] ?? null)
+    if (parent.childNodes[index] !== node) place(parent, node, parent.childNodes[index] ?? null)
     if (typeof child === 'string') {
       if (node.textContent !== child) node.textContent = child
     } else update(node as Element, child)
@@ -83,6 +89,6 @@ export function draw(root: HTMLElement, children: Child[]): void {
   const { ownerDocument } = root
   const focused = ownerDocument.activeElement
   drawInto(root, children)
-  // Moving an element takes its focus away.
-  if (focused instanceof ownerDocument.defaultView!.HTMLElement && focused.isConnected && ownerDocument.activeElement !== focused) focused.focus()
+  // Moving an element can take its focus away. Giving that back must not scroll to it: the user did not ask to go there.
+  if (focused instanceof ownerDocument.defaultView!.HTMLElement && focused.isConnected && ownerDocument.activeElement !== focused) focused.focus({ preventScroll: true })
 }

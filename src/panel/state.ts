@@ -19,7 +19,8 @@ export type State = {
   saving: NewIdea[]
   /** The one idea showing its buttons, named by `keyOf`. */
   expanded: { key: string; step: 'actions' | 'confirm-delete' } | null
-  acting: 'idle' | 'working'
+  /** The ideas that something is being done with, named by `keyOf`. */
+  acting: string[]
   /** By workspace id, as the panel stays open when another workspace gets the focus. */
   filters: Record<string, Filter>
   /** What the days field holds, which need not be a number; null when that is the filter's own `days`. */
@@ -102,6 +103,15 @@ export const countOf = ({ newIdeas, active, done }: Lists): number => newIdeas.l
 export const findRow = (state: State, key: string): Row | undefined => {
   const { active, done } = listsOf(state)
   return [...active, ...done].find((row) => row.key === key)
+}
+
+/** The key in `next` of an idea that had `key` before: the same one, unless its file was given another name meanwhile. */
+export function followKey(before: State, next: State, key: string): string {
+  const was = findRow(before, key)
+  if (!was || findRow(next, key)) return key
+  const known = new Set(listsOf(before).active.map((row) => row.key))
+  const same = listsOf(next).active.filter((row) => !known.has(row.key) && row.workspaceId === was.workspaceId && row.idea.title === was.idea.title)
+  return was.folder === 'active' && same.length === 1 ? same[0]!.key : key
 }
 
 /** Orca's own way of writing times in a panel, such as "2h ago". */

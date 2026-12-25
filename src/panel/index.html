@@ -4,6 +4,16 @@
     <meta charset="utf-8" />
     <title>Ideas</title>
     <link rel="stylesheet" href="./panel.css" />
+    <!-- All at once: otherwise the browser finds each file only after it has read the one that needs it, with an empty panel meanwhile. -->
+    <link rel="preload" href="./fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="modulepreload" href="./main.ts" />
+    <link rel="modulepreload" href="./panel.ts" />
+    <link rel="modulepreload" href="./dom.ts" />
+    <link rel="modulepreload" href="./icons.ts" />
+    <link rel="modulepreload" href="./state.ts" />
+    <link rel="modulepreload" href="./storage.ts" />
+    <link rel="modulepreload" href="./views.ts" />
+    <link rel="modulepreload" href="../protocol.ts" />
   </head>
   <body>
     <div id="panel"></div>

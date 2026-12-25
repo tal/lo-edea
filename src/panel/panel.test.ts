@@ -2,6 +2,7 @@
 // and no styles: `bun run shots` is for those.
 import { Window } from 'happy-dom'
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
+import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -32,14 +33,15 @@ afterEach(async () => {
   worker = undefined
 })
 
-/** Opens the panel; `before` is what an earlier run kept. */
-function start(requests: Requests, before: Map<string, string> = new Map()): void {
+type ReadContext = Parameters<typeof fakeOrca>[1]
+/** Opens the panel; `before` is what an earlier run kept, and `readContext` says which workspace has the focus. */
+function start(requests: Requests, before: Map<string, string> = new Map(), readContext: ReadContext = () => ({ workspaceId: 'w1' })): void {
   close()
   page = new Window({ width: 320, height: 800 })
   page.document.body.innerHTML = '<div id="panel"></div>'
   root = page.document.getElementById('panel') as unknown as HTMLElement
   saved = before
-  fake = fakeOrca(requests)
+  fake = fakeOrca(requests, readContext)
   hands = handsOn(root)
   stop = startPanel(root, fake.orca, { getItem: (key) => saved.get(key) ?? null, setItem: (key, text) => void saved.set(key, text) })
 }
@@ -76,8 +78,8 @@ const emptyTitle = (): string | null => textOf('.empty .title')
 const draft = (): string => hands.field('New idea').value
 const nameOf = (element: HTMLElement): string => element.getAttribute('aria-label') ?? element.textContent!
 /** The buttons inside expanded ideas, and whether each can be pressed. */
-const ideaButtons = (): string[] => hands.all('.actions button').map((one) => `${nameOf(one)}${one.hasAttribute('disabled') ? ' (off)' : ''}`)
-const menuItems = (): string[] => hands.all('[role=menuitem]').map((one) => `${nameOf(one)}${one.hasAttribute('disabled') ? ' (off)' : ''}`)
+const ideaButtons = (): string[] => hands.all('.actions button').map((one) => `${nameOf(one)}${one.matches('[disabled], [aria-disabled]') ? ' (off)' : ''}`)
+const menuItems = (): string[] => hands.all('[role=menuitem]').map((one) => `${nameOf(one)}${one.matches('[disabled], [aria-disabled]') ? ' (off)' : ''}`)
 const focused = (): string => nameOf(root.ownerDocument.activeElement as HTMLElement)
 const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -549,6 +551,124 @@ test('a saved filter of another version, or that makes no sense, starts over', a
   }
 })
 
+/** Any request that the worker, which Orca restarts along with the page, has yet to answer. */
+const starting = () => new Promise<never>(() => {})
+
+test('a page that is loaded again goes on with what was on screen until the worker answers', async () => {
+  let answer = ready('dish', 'radar', 'sonar')
+  await open({ 'ideas.list': () => answer })
+  toggle('Done')
+  hands.pressRow(1)
+  hands.type('Days', '3x')
+  hands.type('New idea', 'half an id')
+  hands.field('New idea').setSelectionRange(2, 5)
+  root.ownerDocument.documentElement.scrollTop = 120
+  root.ownerDocument.dispatchEvent(new root.ownerDocument.defaultView!.Event('scrollend'))
+
+  let send = (): void => {}
+  start({ 'ideas.list': () => new Promise((resolve) => (send = () => resolve(answer))) }, saved)
+  // Not even for a moment.
+  assert.equal(textOf('.loading'), null)
+  await later(5)
+  const showsTheSame = (): void => {
+    assert.equal(hands.row(1).getAttribute('aria-expanded'), 'true')
+    assert.equal(daysField()!.value, '3x')
+    const field = hands.field('New idea')
+    assert.equal(focused(), 'New idea')
+    assert.deepEqual([field.value, field.selectionStart, field.selectionEnd], ['half an id', 2, 5])
+    assert.equal(root.ownerDocument.documentElement.scrollTop, 120)
+  }
+  assert.deepEqual(titles(), ['dish: dish', 'radar: radar', 'sonar: sonar'])
+  showsTheSame()
+  const radar = hands.row(1)
+
+  answer = ready('dish', 'radar')
+  send()
+  await fake.settled()
+  assert.deepEqual(titles(), ['dish: dish', 'radar: radar'])
+  // Not `equal`, which takes minutes to describe two elements that differ.
+  assert.ok(hands.row(1) === radar)
+  showsTheSame()
+})
+
+test('goes on where it was also when the worker answers before Orca says which workspace has the focus', async () => {
+  await open({ 'ideas.list': () => ready('radar', 'sonar') })
+  hands.pressRow(1)
+  await open({ 'ideas.list': () => ready('sonar', 'dish') }, saved, starting)
+  assert.deepEqual(titles(), ['sonar: sonar', 'dish: dish'])
+  assert.equal(hands.row(0).getAttribute('aria-expanded'), 'true')
+})
+
+test('ideas from the page before give way to an error and to an empty list', async () => {
+  await open({ 'ideas.list': () => ready('sonar') })
+  const kept = new Map(saved)
+  await open({ 'ideas.list': failing('worker is down') }, new Map(kept))
+  assert.deepEqual([titles(), problem()], [[], 'worker is down'])
+
+  let fail = (): void => {}
+  start({ 'ideas.list': () => new Promise((_, reject) => (fail = () => reject(new Error('worker is down')))) }, new Map(kept))
+  await later(5)
+  assert.deepEqual(titles(), ['sonar: sonar'])
+  fail()
+  await fake.settled()
+  assert.deepEqual([titles(), problem()], [[], 'worker is down'])
+
+  await open({ 'ideas.list': () => ready() }, new Map(kept))
+  assert.deepEqual([titles(), emptyTitle()], [[], 'No ideas yet'])
+})
+
+test('never shows the ideas of a workspace that does not have the focus', async () => {
+  await open({ 'ideas.list': () => ready('sonar') })
+  hands.pressRow(0)
+  const contexts: ReadContext[] = [() => ({ workspaceId: 'w2' }), () => ({}), () => null, failing('not permitted')]
+  const error = console.error
+  console.error = () => {}
+  try {
+    for (const readContext of contexts) {
+      start({ 'ideas.list': starting }, new Map(saved), readContext)
+      await later(5)
+      assert.deepEqual(titles(), [])
+      assert.ok(root.querySelector('.loading'))
+    }
+  } finally {
+    console.error = error
+  }
+  // Until it knows, it shows neither those nor that it is looking.
+  start({ 'ideas.list': starting }, new Map(saved), starting)
+  await later(5)
+  assert.equal(root.textContent, '')
+})
+
+test('what another version kept of the screen, or that makes no sense, is not shown', async () => {
+  const error = console.error
+  console.error = () => {}
+  try {
+    for (const text of ['{', 'null', '7', JSON.stringify({ version: 0, value: {} }), JSON.stringify({ version: 1, value: { view: { status: 'ready', workspaceId: 'w1' } } })]) {
+      start({ 'ideas.list': starting }, new Map([['screen', text]]))
+      await later(5)
+      assert.ok(root.querySelector('.loading'), text)
+      await open({ 'ideas.list': () => ready('sonar') }, new Map([['screen', text]]))
+      assert.deepEqual(titles(), ['sonar: sonar'], text)
+    }
+  } finally {
+    console.error = error
+  }
+})
+
+test('the page asks for all its files at once', async () => {
+  const folder = new URL('./', import.meta.url)
+  const html = await readFile(new URL('index.html', folder), 'utf8')
+  const asked = [...html.matchAll(/rel="modulepreload" href="([^"]+)"/g)].map(([, path]) => new URL(path!, folder).href)
+  const needed = new Set([new URL('main.ts', folder).href])
+  // A set also goes through what is added on the way.
+  for (const file of needed) {
+    const code = await readFile(new URL(file), 'utf8')
+    for (const [, path] of code.matchAll(/^import (?!type )[^']*'(\.[^']+)'/gm)) needed.add(new URL(path!, file).href)
+  }
+  assert.ok(needed.size > 5)
+  assert.deepEqual(asked.sort(), [...needed].sort())
+})
+
 test('works without a place to keep things', async () => {
   await open({ 'ideas.list': mixed })
   close()
@@ -749,6 +869,83 @@ test('keeps the focus and the typed text while the list changes around them', as
   assert.equal(root.ownerDocument.activeElement, sonar)
 })
 
+test('does not scroll when the element with the focus moves', async () => {
+  let answer = ready('dish', 'radar', 'sonar')
+  await open({ 'ideas.list': () => answer })
+  const sonar = hands.row(2)
+  sonar.focus()
+  const asked: (FocusOptions | undefined)[] = []
+  const focus = sonar.focus.bind(sonar)
+  sonar.focus = (options) => {
+    asked.push(options)
+    focus(options)
+  }
+  answer = ready('sonar', 'radar', 'dish')
+  fake.hear('ideas.changed')
+  await fake.settled()
+  assert.ok(root.ownerDocument.activeElement === sonar)
+  assert.equal(titles()[0], 'sonar: sonar')
+  assert.ok(asked.length > 0)
+  assert.deepEqual(asked.filter((options) => options?.preventScroll !== true), [])
+})
+
+test('an idea that gets another name stays expanded and keeps the focus', async () => {
+  let answer = ready('sonar', 'radar')
+  await open({ 'ideas.list': () => answer })
+  const renameTo = async (file: string) => {
+    answer = structuredClone(answer)
+    answer.ideas[0]!.file = file
+    fake.hear('ideas.changed')
+    await fake.settled()
+  }
+  hands.pressRow(0)
+  hands.row(0).focus()
+  await renameTo('sound.md')
+  assert.deepEqual(titles(), ['sound: sonar', 'radar: radar'])
+  assert.equal(hands.row(0).getAttribute('aria-expanded'), 'true')
+  assert.equal(focused(), 'sound: sonar')
+
+  const edit = hands.all('.actions button').find((one) => nameOf(one) === 'Edit')!
+  edit.focus()
+  await renameTo('echo.md')
+  assert.equal(hands.row(0).getAttribute('aria-expanded'), 'true')
+  assert.equal(focused(), 'Edit')
+})
+
+test('while something is done with an idea, only its own buttons are off, and the pressed one keeps the focus', async () => {
+  let done = (): void => {}
+  await open({ 'ideas.list': () => ready('radar', 'sonar'), 'ideas.refine': () => new Promise((resolve) => (done = () => resolve({ status: 'sent' }))) })
+  hands.pressRow(0)
+  const refine = hands.all('.actions button').find((one) => nameOf(one) === 'Refine')!
+  refine.focus()
+  hands.press('Refine')
+  await later(0)
+  assert.deepEqual(ideaButtons(), ['Edit', 'Refine (off)', 'Send to agent (off)', 'Archive (off)', 'Delete (off)'])
+  // A browser takes the focus from an element with this one.
+  assert.equal(refine.hasAttribute('disabled'), false)
+  assert.ok(root.ownerDocument.activeElement === refine)
+  refine.click()
+  await later(0)
+  assert.equal(fake.callsOf('ideas.refine').length, 1)
+
+  hands.pressRow(1)
+  assert.deepEqual(ideaButtons(), ['Edit', 'Refine', 'Send to agent', 'Archive', 'Delete'])
+  done()
+  await fake.settled()
+})
+
+test('a message stays while Orca reports on the same workspace, such as a terminal that got another title', async () => {
+  await open({ 'ideas.list': () => ready('sonar'), 'ideas.open': failing('no editor') })
+  hands.pressRow(0)
+  hands.press('Edit')
+  await later(5)
+  assert.ok(problem())
+  fake.hear('workspace.changed', { context: { workspaceId: 'w1' } })
+  assert.ok(problem())
+  fake.hear('workspace.changed', { context: { workspaceId: 'w2' } })
+  assert.equal(problem(), null)
+})
+
 test('text from files, agents and errors is never read as HTML', async () => {
   const evil = '<img src=x onerror=alert(1)><script>alert(1)</script>&lt;b&gt;'
   const view = mixed()
@@ -769,7 +966,13 @@ test('text from files, agents and errors is never read as HTML', async () => {
   const attributes = [...root.querySelectorAll('*')].flatMap((element) => element.getAttributeNames())
   assert.deepEqual(attributes.filter((name) => name.startsWith('on')), [])
 
-  await open({ 'ideas.list': () => ({ status: 'remote', workspace: evil }) })
+  // Nor when it comes from what the page before kept.
+  start({ 'ideas.list': starting }, saved)
+  await later(5)
+  assert.ok(hands.all('.title').some(({ textContent }) => textContent!.includes('<img')))
+  assert.equal(root.querySelectorAll('img, script, b').length, 0)
+
+  await open({ 'ideas.list': () => ({ status: 'remote', workspaceId: 'w1', workspace: evil }) })
   assert.ok(textOf('.empty .summary')!.startsWith(evil))
   assert.equal(root.querySelectorAll('img, script, b').length, 0)
 })

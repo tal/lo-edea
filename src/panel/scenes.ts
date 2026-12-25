@@ -80,7 +80,7 @@ export const scenes: Record<string, Scene> = {
   html: { view: ready([listed('normal', '<b>x<b>.md', '', '<img src=x onerror="document.title=1"> & <script>1</script>', '<b>bold</b> &amp;')]) },
   failed: { view: 'fails' },
   'missing-folder': { view: { status: 'missing-folder', workspaceId: WORKSPACE, workspace: 'boat' } },
-  remote: { view: { status: 'remote', workspace: 'boat' } },
+  remote: { view: { status: 'remote', workspaceId: WORKSPACE, workspace: 'boat' } },
   'no-workspace': { view: { status: 'no-workspace' } }
 }
 

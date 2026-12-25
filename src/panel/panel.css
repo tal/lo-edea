@@ -188,16 +188,17 @@ input {
 .item[data-tone='danger'] {
   color: var(--orca-destructive);
 }
-.button.ghost:hover:enabled,
-.button.outline:hover:enabled {
+.button.ghost:hover:enabled:not([aria-disabled]),
+.button.outline:hover:enabled:not([aria-disabled]) {
   background: var(--orca-accent);
   color: var(--orca-accent-foreground);
 }
-.button.solid:hover:enabled,
+.button.solid:hover:enabled:not([aria-disabled]),
 .filter[aria-pressed='true']:hover {
   filter: brightness(0.92);
 }
-button:disabled {
+button:disabled,
+button[aria-disabled] {
   opacity: 0.5;
   cursor: default;
 }
