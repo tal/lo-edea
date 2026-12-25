@@ -1,31 +1,53 @@
 // Runs src/worker.ts over a mock host, against real folders in a temporary directory.
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, assert, beforeEach, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
+import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
+import { afterEach, assert, beforeEach, hostError, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
+import { elapsedMs, readStates, setState } from './states'
+import { eventsOf, readHistory, type ReadEntry } from './test-history'
 import * as main from './worker'
 
+const isConflict = (error: unknown): boolean => (error as { code?: string }).code === 'conflict'
+
 let checkout = ''
+/** Where the worker looks for `claude`, `codex` and `orca`. Empty, so ideas get their names from the plain-code rule. */
+let programs = ''
+let states = ''
 let worker: TestWorker | undefined
 
 beforeEach(async () => {
   checkout = await realpath(await mkdtemp(join(tmpdir(), 'lo-edea-')))
+  programs = await realpath(await mkdtemp(join(tmpdir(), 'lo-edea-programs-')))
+  process.env.LO_EDEA_PROGRAMS = programs
+  states = await realpath(await mkdtemp(join(tmpdir(), 'lo-edea-states-')))
+  process.env.LO_EDEA_STATES = states
 })
 afterEach(async () => {
   await worker?.deactivate()
   worker = undefined
-  await rm(checkout, { recursive: true, force: true })
+  for (const folder of [checkout, programs, states]) await rm(folder, { recursive: true, force: true })
 })
 
-async function start(hostId: string | null = null): Promise<TestWorker> {
+async function program(name: string, script: string): Promise<void> {
+  await writeFile(join(programs, name), `#!/bin/sh\n${script}\n`)
+  await chmod(join(programs, name), 0o755)
+}
+
+async function start(hostId: string | null = null, path = checkout): Promise<TestWorker> {
   const host = mockHost({
     results: {
       'workspace.readContext': { workspaceId: 'w1', branch: 'main', displayName: 'demo', terminals: [] },
       'workspace.list': {
-        workspaces: [{ id: 'w1', kind: 'worktree', name: 'main', project: 'demo', path: checkout, branch: 'main', hostId }],
+        workspaces: [{ id: 'w1', kind: 'worktree', name: 'main', project: 'demo', path, branch: 'main', hostId }],
         truncated: false
       },
-      'editor.open': { opened: true }
+      'editor.open': { opened: true },
+      'agent.launch': { terminalId: 't1' },
+      'terminal.focus': { focused: true }
     }
   })
   worker = await mountWorker(main, { host })
@@ -107,11 +129,11 @@ test('opens an idea, and nothing outside docs/ideas/', async () => {
 
 test('adds an idea, creating docs/ideas/, and never overwrites one', async () => {
   const running = await start()
-  const add = () => running.request('ideas.add', { workspaceId: 'w1', text: " Don't lose\nsonar! " })
+  const add = () => running.request('ideas.add', { workspaceId: 'w1', text: " Don't lose\nsonar! ", id: 'a1' })
   assert.deepEqual(await add(), { status: 'added', file: 'dont-lose-sonar.md' })
   assert.deepEqual(await add(), { status: 'added', file: 'dont-lose-sonar-2.md' })
   assert.match(
-    await readFile(ideaPath('dont-lose-sonar.md'), 'utf8'),
+    (await readHistory(ideaPath('dont-lose-sonar.md'))).rest,
     /^# Don't lose sonar!\n\nDon't lose sonar!\n\n_Captured .+ via Lo-Edea\._\n$/
   )
   const view = await running.request('ideas.list')
@@ -120,10 +142,326 @@ test('adds an idea, creating docs/ideas/, and never overwrites one', async () =>
 
 test('refuses an empty idea, and one for a workspace it cannot write to', async () => {
   const local = await start()
-  await assert.rejects(local.request('ideas.add', { workspaceId: 'w1', text: '  ' }))
-  await assert.rejects(local.request('ideas.add', { workspaceId: 'gone', text: 'sonar' }))
+  await assert.rejects(local.request('ideas.add', { workspaceId: 'w1', text: '  ', id: 'a1' }))
+  await assert.rejects(local.request('ideas.add', { workspaceId: 'gone', text: 'sonar', id: 'a1' }))
   await local.deactivate()
   const remote = await start('ssh:box')
-  await assert.rejects(remote.request('ideas.add', { workspaceId: 'w1', text: 'sonar' }))
+  await assert.rejects(remote.request('ideas.add', { workspaceId: 'w1', text: 'sonar', id: 'a1' }))
   assert.deepEqual(await readdir(checkout), [])
+})
+
+test('archives an idea, which leaves the list', async () => {
+  await mkdir(ideaPath(''), { recursive: true })
+  await writeFile(ideaPath('one.md'), '# One')
+  const running = await start()
+  assert.deepEqual(await running.request('ideas.archive', { workspaceId: 'w1', file: 'one.md' }), {
+    status: 'archived',
+    file: 'one.md'
+  })
+  const view = await running.request('ideas.list')
+  assert.deepEqual(view.status === 'ready' && view.ideas, [])
+  assert.deepEqual(await readdir(ideaPath('archive')), ['one.md'])
+})
+
+test('sends, archives and deletes nothing outside docs/ideas/, or on another host', async () => {
+  await mkdir(ideaPath(''), { recursive: true })
+  await writeFile(ideaPath('one.md'), '# One')
+  await writeFile(join(checkout, 'README.md'), 'keep me')
+  for (const [hostId, file] of [[null, '../../README.md'], ['ssh:box', 'one.md']] as const) {
+    const running = await start(hostId)
+    await assert.rejects(running.request('ideas.archive', { workspaceId: 'w1', file }))
+    await assert.rejects(running.request('ideas.delete', { workspaceId: 'w1', file }))
+    await assert.rejects(running.request('ideas.send', { workspaceId: 'w1', file }))
+    await assert.rejects(running.request('ideas.refine', { workspaceId: 'w1', file }))
+    assert.deepEqual(running.host.callsOf('agent.launch'), [])
+    await running.deactivate()
+  }
+  assert.deepEqual((await readdir(checkout)).sort(), ['README.md', 'docs'])
+  assert.deepEqual(await readdir(ideaPath('')), ['one.md'])
+})
+
+test('sends an idea to a new Claude and shows its terminal', async () => {
+  await mkdir(ideaPath(''), { recursive: true })
+  await writeFile(ideaPath('one.md'), '# One')
+  const running = await start()
+  await running.request('ideas.send', { workspaceId: 'w1', file: 'one.md' })
+  const [launch] = running.host.callsOf('agent.launch') as { workspaceId: string; agent: string; prompt: string }[]
+  assert.equal(launch?.workspaceId, 'w1')
+  assert.equal(launch?.agent, 'claude')
+  assert.match(launch?.prompt ?? '', /docs\/ideas\/one\.md/)
+  assert.deepEqual(running.host.callsOf('terminal.focus'), [{ terminalId: 't1' }])
+  assert.deepEqual(running.refusals, [])
+
+  await assert.rejects(running.request('ideas.send', { workspaceId: 'w1', file: 'gone.md' }))
+  assert.equal(running.host.callsOf('agent.launch').length, 1)
+
+  await running.request('ideas.refine', { workspaceId: 'w1', file: 'one.md' })
+  const refine = running.host.callsOf('agent.launch')[1] as { prompt: string }
+  assert.match(refine.prompt, /docs\/ideas\/one\.md/)
+  assert.notEqual(refine.prompt, launch?.prompt)
+})
+
+test('renames a long file name without holding up the list, and refuses to act on it meanwhile', async () => {
+  const long = 'have-slugs-that-are-unique-but-still.md'
+  await mkdir(ideaPath(''), { recursive: true })
+  await writeFile(ideaPath(long), '# Have slugs')
+  // Answers once the test creates the file `go`.
+  await program('claude', `while [ ! -e "${programs}/go" ]; do sleep 0.01; done; echo unique-idea-slugs 🐌🏷️`)
+  const running = await start()
+  const list = async () => {
+    const view = await running.request('ideas.list')
+    return view.status === 'ready' && view.ideas.map(({ file, naming }) => [file, naming])
+  }
+  assert.deepEqual(await list(), [[long, 'running']])
+  for (const name of ['ideas.archive', 'ideas.delete', 'ideas.open', 'ideas.refine', 'ideas.send'] as const) {
+    await assert.rejects(running.request(name, { workspaceId: 'w1', file: long }), isConflict)
+  }
+  assert.deepEqual(running.host.callsOf('agent.launch'), [])
+  assert.deepEqual(running.host.callsOf('editor.open'), [])
+
+  await writeFile(join(programs, 'go'), '')
+  await nextPost(running, 0)
+  assert.deepEqual(await list(), [['unique-idea-slugs.md', 'idle']])
+  assert.deepEqual(await readdir(ideaPath('')), ['unique-idea-slugs.md'])
+  assert.equal((await readHistory(ideaPath('unique-idea-slugs.md'))).rest, '# Have slugs 🐌🏷️')
+})
+
+test('names the tab after the action and the idea, and starts the agent even when that fails', async () => {
+  await mkdir(ideaPath(''), { recursive: true })
+  await writeFile(ideaPath('one.md'), '# One')
+  const running = await start()
+  const idea = { workspaceId: 'w1', file: 'one.md' }
+  assert.deepEqual(await running.request('ideas.send', idea), { status: 'sent' })
+  assert.match(running.logs.join(), /cannot name the agent's tab: Error: orca was not found/)
+
+  await program('orca', `for arg; do echo "$arg"; done >> "${programs}/args"`)
+  await running.request('ideas.refine', idea)
+  await running.request('ideas.send', idea)
+  assert.deepEqual((await readFile(join(programs, 'args'), 'utf8')).trim().split('\n'), [
+    ...['terminal', 'rename', '--terminal', 't1', '--title', 'refine: one'],
+    ...['terminal', 'rename', '--terminal', 't1', '--title', 'build: one']
+  ])
+  assert.equal(running.host.callsOf('agent.launch').length, 3)
+  assert.equal(running.logs.length, 1)
+})
+
+test('an idea that is being saved when Orca stops the worker is not lost', async () => {
+  await program('claude', `touch "${programs}/asked"; sleep 30`)
+  const running = await start()
+  const adding = running.request('ideas.add', { workspaceId: 'w1', text: 'Have sonar', id: 'a1' })
+  adding.catch(() => {})
+  const deadline = Date.now() + 5_000
+  while (!(await readdir(programs)).includes('asked')) {
+    assert.ok(Date.now() < deadline, 'the model was never asked')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  await running.deactivate()
+  assert.deepEqual(await readdir(ideaPath('')), ['sonar.md'])
+})
+
+async function shownStates(running: TestWorker): Promise<string[]> {
+  const view = await running.request('ideas.list')
+  return view.status === 'ready' ? view.ideas.map(({ file, state }) => `${file} ${state}`).sort() : []
+}
+
+async function writeIdeas(...files: string[]): Promise<void> {
+  await mkdir(ideaPath(''), { recursive: true })
+  for (const file of files) await writeFile(ideaPath(file), `# ${file}`)
+}
+
+test('reports a state as soon as an agent does, and still knows it after a restart of the worker', async () => {
+  await writeIdeas('one.md', 'two.md')
+  // Orca can know a checkout by another path than the agent does.
+  const link = join(programs, 'link')
+  await symlink(checkout, link)
+  const running = await start(null, link)
+  assert.deepEqual(await shownStates(running), ['one.md normal', 'two.md normal'])
+
+  for (const state of ['building', 'ready'] as const) {
+    const before = running.posts.length
+    await setState(checkout, 'one.md', state)
+    await nextPost(running, before)
+    assert.deepEqual(await shownStates(running), [`one.md ${state}`, 'two.md normal'])
+  }
+  await running.deactivate()
+  assert.deepEqual(await shownStates(await start()), ['one.md ready', 'two.md normal'])
+  assert.equal(await readFile(ideaPath('one.md'), 'utf8'), '# one.md')
+})
+
+test('forgets what was reported before Orca started', async () => {
+  await writeIdeas('one.md', 'two.md')
+  await setState(checkout, 'one.md', 'ready')
+  await setState(checkout, 'two.md', 'ready')
+  // The worker's parent process stands for Orca, and here that is the test runner. It did not run in 1970.
+  const [folder] = await readdir(states)
+  for (const name of await readdir(join(states, folder!))) {
+    const path = join(states, folder!, name)
+    if ((await readFile(path, 'utf8')).includes('one.md')) await utimes(path, 1, 1)
+  }
+  const running = await start()
+  assert.deepEqual(await shownStates(running), ['one.md normal', 'two.md ready'])
+  assert.deepEqual(running.logs, [])
+})
+
+test('reads how long ago Orca started', () => {
+  assert.equal(elapsedMs('   00:07\n'), 7_000)
+  assert.equal(elapsedMs('09:15:39'), ((9 * 60 + 15) * 60 + 39) * 1000)
+  assert.equal(elapsedMs('2-01:00:00'), 49 * 3_600_000)
+  assert.throws(() => elapsedMs(''))
+})
+
+test('finishing an idea moves it to done/, and a new one with its name starts out normal', async () => {
+  await writeIdeas('sonar.md')
+  await setState(checkout, 'sonar.md', 'ready')
+  const running = await start()
+  assert.deepEqual(await running.request('ideas.finish', { workspaceId: 'w1', file: 'sonar.md' }), {
+    status: 'finished',
+    file: 'sonar.md'
+  })
+  assert.deepEqual(await readdir(ideaPath('done')), ['sonar.md'])
+
+  const add = () => running.request('ideas.add', { workspaceId: 'w1', text: 'Have sonar', id: 'a1' })
+  assert.deepEqual(await add(), { status: 'added', file: 'sonar.md' })
+  assert.deepEqual(await shownStates(running), ['sonar.md normal'])
+
+  // Taken away behind the plugin's back, so its state is still around.
+  await setState(checkout, 'sonar.md', 'ready')
+  await rm(ideaPath('sonar.md'))
+  await add()
+  assert.deepEqual(await shownStates(running), ['sonar.md normal'])
+})
+
+test('the prompt asks for a build after an agreed plan, has the agent report its progress, and finish only when told the idea is good', async () => {
+  await writeIdeas('one.md')
+  const running = await start()
+  await running.request('ideas.send', { workspaceId: 'w1', file: 'one.md' })
+  const [{ prompt }] = running.host.callsOf('agent.launch') as [{ prompt: string }]
+  assert.match(prompt, /^Build the idea in `docs\/ideas\/one\.md`/)
+  assert.match(prompt, /asking me whether to build it, and do not change any files until I agree/)
+  assert.match(prompt, /First, call the `mark_idea` tool .+ `one\.md` and the state `building`/)
+  assert.match(prompt, /mark it `ready`/)
+  assert.match(prompt, /Once I agree, mark it `building` again with the plan in one line as the note/)
+  assert.match(prompt, /mark it `building` with that as the note before you fix it/)
+  assert.match(prompt, /its history, .+ so never change it/)
+  assert.match(prompt, /Only when I say it is good, call the `finish_idea` tool/)
+})
+
+test('an idea counts as being built from the moment an agent starts on it, to plan or to refine it', async () => {
+  await writeIdeas('one.md', 'two.md', 'three.md')
+  const running = await start()
+  await running.request('ideas.send', { workspaceId: 'w1', file: 'one.md' })
+  await running.request('ideas.refine', { workspaceId: 'w1', file: 'two.md' })
+  assert.deepEqual(await shownStates(running), ['one.md building', 'three.md normal', 'two.md building'])
+  const refine = running.host.callsOf('agent.launch')[1] as { prompt: string }
+  assert.match(refine.prompt, /First, call the `mark_idea` tool .+ `two\.md` and the state `building`/)
+  assert.match(refine.prompt, /When the file is done, .+ mark the idea `normal`, with what was decided as the note/)
+  assert.match(refine.prompt, /keep its name, the front matter at the top as it is,/)
+  for (const [file, event] of [['one.md', 'send'], ['two.md', 'refine']] as const) {
+    const { history, rest } = await readHistory(ideaPath(file))
+    assert.equal(rest, `# ${file}`)
+    assert.deepEqual(eventsOf(history), [{ event }])
+  }
+
+  // An agent that never got going, such as when its tab was closed at once.
+  const [folder] = await readdir(states)
+  const minuteAgo = Date.now() / 1000 - 61
+  for (const name of await readdir(join(states, folder!))) await utimes(join(states, folder!, name), minuteAgo, minuteAgo)
+  assert.equal((await readStates(checkout, 0)).size, 0)
+})
+
+test('an idea stays normal when no agent could be started on it', async () => {
+  await writeIdeas('one.md')
+  const running = await start()
+  await assert.rejects(running.request('ideas.send', { workspaceId: 'w1', file: 'gone.md' }))
+  running.host.respond('agent.launch', () => {
+    throw hostError('action_failed', 'no claude')
+  })
+  await assert.rejects(running.request('ideas.send', { workspaceId: 'w1', file: 'one.md' }))
+  assert.deepEqual(await shownStates(running), ['one.md normal'])
+  assert.equal(await readFile(ideaPath('one.md'), 'utf8'), '# one.md')
+})
+
+test('the panel goes by what agents report now, not by the history', async () => {
+  await mkdir(ideaPath(''), { recursive: true })
+  await writeFile(ideaPath('one.md'), '---\nhistory:\n  - { at: 2026-12-25T09:00:00Z, event: ready, note: "ok" }\n---\n# One\n')
+  assert.deepEqual(await shownStates(await start()), ['one.md normal'])
+})
+
+/** Starts the real MCP server as an agent in terminal `t1` does. */
+function agent() {
+  const server = spawn('node', [fileURLToPath(new URL('./mcp.ts', import.meta.url))], {
+    cwd: checkout,
+    env: { ...process.env, ORCA_TERMINAL_HANDLE: 't1' },
+    stdio: ['pipe', 'pipe', 'inherit']
+  })
+  const answers = createInterface({ input: server.stdout })[Symbol.asyncIterator]()
+  const closed = once(server, 'close')
+  return {
+    async call(name: string, input: object): Promise<string> {
+      const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: input } }
+      server.stdin.write(`${JSON.stringify(request)}\n`)
+      const { result } = JSON.parse((await answers.next()).value!)
+      assert.equal(result.isError, false, result.content[0].text)
+      return result.content[0].text
+    },
+    async kill(signal: 'SIGTERM' | 'SIGKILL') {
+      server.kill(signal)
+      await closed
+    }
+  }
+}
+
+test('an agent that is killed while it works leaves one `stopped` in the history', async () => {
+  await writeIdeas('one.md', 'two.md')
+  await mkdir(join(checkout, '.git'))
+  const running = await start()
+  const { call, kill } = agent()
+  await call('mark_idea', { file: 'one.md', state: 'building', note: 'planning' })
+  await call('mark_idea', { file: 'two.md', state: 'ready', note: 'tests pass' })
+  assert.deepEqual(await shownStates(running), ['one.md building', 'two.md ready'])
+  await kill('SIGKILL')
+  for (let times = 0; times < 2; times++) {
+    const lists = await Promise.all([shownStates(running), shownStates(running)])
+    assert.deepEqual(lists[1], ['one.md normal', 'two.md ready'])
+  }
+  const events = async (file: string) => (await readHistory(ideaPath(file))).history.map(({ event }) => event)
+  assert.deepEqual(await events('one.md'), ['building', 'stopped'])
+  assert.deepEqual(await events('two.md'), ['ready'])
+})
+
+test('one file tells the whole life of an idea', async () => {
+  await mkdir(join(checkout, '.git'))
+  await program('claude', 'echo sonar 🚢📡')
+  const running = await start()
+  const { file } = await running.request('ideas.add', { workspaceId: 'w1', text: 'Have sonar', id: 'a1' })
+  const before = (await readHistory(ideaPath(file))).rest
+  await running.request('ideas.send', { workspaceId: 'w1', file })
+  const { call, kill } = agent()
+  await call('mark_idea', { file, state: 'building', note: 'Planning it with the user' })
+  await call('mark_idea', { file, state: 'building', note: 'Plan: add src/sonar.ts, checked by a test' })
+  await call('mark_idea', { file, state: 'ready', note: 'It pings; all tests pass' })
+  await call('mark_idea', { file, state: 'building', note: 'User: it pings "twice"' })
+  await call('mark_idea', { file, state: 'ready', note: 'Pings once: fixed & tested' })
+  // So that there is some time to measure.
+  await new Promise((resolve) => setTimeout(resolve, 1_100))
+  await running.request('ideas.finish', { workspaceId: 'w1', file })
+  await kill('SIGTERM')
+
+  const { history, rest } = await readHistory(ideaPath(`done/${file}`))
+  assert.equal(rest, before)
+  assert.deepEqual(eventsOf(history), [
+    { event: 'captured', via: 'Lo-Edea' },
+    { event: 'emojis', emojis: '🚢📡' },
+    { event: 'send' },
+    { event: 'building', note: 'Planning it with the user' },
+    { event: 'building', note: 'Plan: add src/sonar.ts, checked by a test' },
+    { event: 'ready', note: 'It pings; all tests pass' },
+    { event: 'building', note: 'User: it pings "twice"' },
+    { event: 'ready', note: 'Pings once: fixed & tested' },
+    { event: 'done' }
+  ])
+  const timeOf = (event: string, entries: ReadEntry[]) => new Date(entries.find((entry) => entry.event === event)!.at).getTime()
+  const seconds = (timeOf('done', history) - timeOf('captured', history)) / 1000
+  assert.ok(seconds >= 1 && seconds < 60, `${seconds} s from captured to done`)
+  assert.deepEqual(running.logs, ["cannot name the agent's tab: Error: orca was not found"])
 })

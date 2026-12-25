@@ -3,15 +3,33 @@
 export type Idea = {
   /** File name inside docs/ideas/, such as `have-radar-and-sonar.md`. */
   file: string
+  /** Without the emojis. */
   title: string
+  /** The 2-3 emojis that end the heading in the file; empty when there are none. */
+  emoji: string
   /** First paragraph that says more than the title; empty when there is none. */
   summary: string
   modifiedAt: number
 }
 
+/** What the panel puts before an idea's title, and what its agents' tabs are named after. */
+export const slugOf = (file: string): string => file.replace(/\.md$/i, '')
+
+/**
+ * `building`: an agent is working on it, whatever the work is: planning, refining, building or fixing. `ready`: that
+ * agent is done and the user has yet to check it. Forgotten when Orca quits, whatever the history in the idea's file says.
+ */
+export type IdeaState = 'normal' | 'building' | 'ready'
+
+/** While `naming` is running the file is about to get another name or its emojis, so nothing may use it. */
+export type ListedIdea = Idea & { naming: 'idle' | 'running'; state: IdeaState }
+
+/** Which listed idea came from an `ideas.add` request, by that request's `id`. */
+export type AddedIdea = { id: string; file: string }
+
 /** `workspace` is what to call it on screen: the project's name when Orca knows it. */
 export type IdeasView =
-  | { status: 'ready'; workspaceId: string; workspace: string; ideas: Idea[] }
+  | { status: 'ready'; workspaceId: string; workspace: string; ideas: ListedIdea[]; added: AddedIdea[] }
   /** The workspace has no docs/ideas/ folder (yet: the worker watches for it). */
   | { status: 'missing-folder'; workspaceId: string; workspace: string }
   /** The workspace is on another host, where the worker cannot read files. */
@@ -20,15 +38,32 @@ export type IdeasView =
 
 declare module 'orca' {
   interface PluginRequests {
-    /** The focused workspace's ideas. Also points the watcher at that workspace. */
+    /**
+     * The focused workspace's ideas. Also points the watcher at that workspace, and starts picking missing emojis and
+     * shorter names for long ones.
+     */
     'ideas.list': { output: IdeasView }
-    /** Writes a new idea file, creating docs/ideas/ if needed. */
-    'ideas.add': { input: { workspaceId: string; text: string }; output: { status: 'added'; file: string } }
+    /** Picks a name and emojis, and writes a new idea file, creating docs/ideas/ if needed. `id` can be any new text. */
+    'ideas.add': {
+      input: { workspaceId: string; text: string; id: string }
+      output: { status: 'added'; file: string }
+    }
+    // From here on, each fails with `conflict` while the idea's `naming` is running.
+    /** Moves one idea to docs/ideas/archive/; `file` is its name there. */
+    'ideas.archive': { input: { workspaceId: string; file: string }; output: { status: 'archived'; file: string } }
+    /** Moves one idea to docs/ideas/done/, for a user who checked it; `file` is its name there. */
+    'ideas.finish': { input: { workspaceId: string; file: string }; output: { status: 'finished'; file: string } }
+    /** Moves one idea to the macOS Trash. */
+    'ideas.delete': { input: { workspaceId: string; file: string }; output: { status: 'deleted' } }
+    /** Starts a new Claude in the workspace, with one idea to plan, and shows its terminal. */
+    'ideas.send': { input: { workspaceId: string; file: string }; output: { status: 'sent' } }
+    /** Starts a new Claude that asks what the idea means and rewrites its file, and shows its terminal. */
+    'ideas.refine': { input: { workspaceId: string; file: string }; output: { status: 'sent' } }
     /** Opens one idea in an Orca editor tab. */
     'ideas.open': { input: { workspaceId: string; file: string }; output: { status: 'opened' } }
   }
   interface PluginPanelEvents {
-    /** Something under docs/ideas/ changed: ask for `ideas.list` again. */
+    /** Something under docs/ideas/ or an idea's state changed, or its `naming` ended: ask for `ideas.list` again. */
     'ideas.changed': { workspaceId: string }
   }
 }

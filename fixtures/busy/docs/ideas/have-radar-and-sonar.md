@@ -1,4 +1,4 @@
-# Have radar and sonar
+# Have radar and sonar 📡🚢
 
 Have radar and sonar. Have hooks that tell the app that the download is complete.
 

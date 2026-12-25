@@ -1,13 +1,13 @@
 # Lo-Edea
 
-An [Orca](https://github.com/stablyai/orca) sidebar panel that watches `docs/ideas/` in the focused workspace. Lists every `.md` file there, newest first; press one to open it in an editor tab. Type in the field at the top and press Enter to add one.
+An [Orca](https://github.com/stablyai/orca) sidebar panel that watches `docs/ideas/` in the focused workspace. Lists every `.md` file there as `🌧️💧 slug: title`, newest first; press one to expand it. The slug is the file name without `.md`; the 2-3 emojis are the ones that end the file's heading. Type in the field at the top and press Enter to add one. An expanded idea has buttons to edit it, refine it, send it to an agent, archive it, or delete it. An idea that an agent is building has a hammer and a yellow border; one that is ready for you to check has a check mark, a border in the accent color and a Done button. The bar above the list has a chunk per state in the same colors, as wide as its share of the ideas, with their number under it.
 
-Agents that Orca launches get an `add_idea` tool (MCP server `lo-edea`), which saves to the project they are working in.
+Agents that Orca launches get three tools (MCP server `lo-edea`) for the project they are working in: `add_idea` saves an idea, `mark_idea` says it is being built or ready to check, and `finish_idea` moves a checked one to `docs/ideas/done/`.
 
 ## Develop
 
 ```sh
-bun install         # TypeScript and Node typings, for type checking only
+bun install         # TypeScript and Node typings for type checking, and a YAML parser for the tests
 bun run types       # writes .orca/types/ (git-ignored); needed on a fresh clone
 bun run dev         # loads this folder into Orca, reloads on save; Ctrl-C unloads it
 ```
@@ -31,18 +31,44 @@ The first `bun run dev` stops and prints the access the plugin wants plus a fing
 | `src/worker.ts` | Node process: finds the focused workspace, answers the panel |
 | `src/watcher.ts` | File watching |
 | `src/mcp.ts` | MCP server for agents; each agent runs its own copy |
-| `src/ideas.ts` | Reads, parses and writes idea files |
+| `src/ideas.ts` | Reads, parses, writes, renames, archives, finishes and trashes idea files |
+| `src/history.ts` | Adds entries to the history in an idea's front matter, and edits idea files in place |
+| `src/idea-jobs.ts` | Keeps track of the ideas being added, given a name or emojis, or used, so these do not collide |
+| `src/states.ts` | Keeps which ideas are being built or ready to check, outside the project |
+| `src/naming.ts` | Picks a slug and emojis: asks each model in turn, then falls back to a plain-code rule for the slug |
+| `src/emoji.ts` | Finds the emojis in a heading or in a model's answer |
+| `src/models.ts` | The models: Haiku through `claude`, Luna through `codex` |
+| `src/programs.ts` | Finds and runs command-line programs |
 | `src/protocol.ts` | Types for the messages between panel and worker |
 | `fixtures/` | Fake checkouts for `bun run check` |
 
 ## Good to know
 
-- **New ideas** use Sort Of's file shape: heading, full text, `_Captured … via Lo-Edea._` footer. The file is named after the first words; a taken name gets `-2`, never an overwrite.
+- **New ideas** use Sort Of's file shape: heading, full text, `_Captured … via Lo-Edea._` footer, under front matter with the history. They show in the list right away, with a progress bar until the file has a name. An idea never overwrites another.
+- **Slugs** are 3 words when possible, up to 5, and differ from every active idea. Haiku picks them through `claude -p` (7 s limit), then Luna through `codex exec` (13 s), then a plain-code rule that keeps the first words that carry meaning. There is nothing to set up: a program that is missing, signed out or slow is passed over, and `orca plugin logs` says why. If the worker or an agent's MCP server is stopped before a model answers, a new idea is saved under its plain-code name. Names in `archive/` and `done/` are free to use again.
+- **Emojis** come from the same model answer as the slug and are saved at the end of the `# ` heading. If no model gives any, the idea goes without and the panel tries again, at most once per worker run.
+- **Existing ideas without emojis** get them in the background when the panel lists them, handwritten files included, but not ones that are being built or ready to check. Until that is done the idea has a progress bar and its buttons are off. Only the heading and the history change (a file without a heading gets one made from its name), the modified time stays, and the change shows up in Git. If you take the emojis out, the idea gets new ones; to pick your own, end the heading with 2-3 of them.
+- **Long file names:** when the panel lists an idea whose file name is over 5 words, it renames the file the same way, handwritten files included, but not one that is being built or ready to check. The idea has a progress bar and its buttons are off until that is done. The rename shows up in Git, and an agent or editor tab that still uses the old name loses the file. A rename that fails is logged and not tried again until the worker restarts.
+- **Refine** starts a new Claude that searches the code, asks what you meant, then rewrites the idea file with a "Done when" list and marks the idea normal again. It is told to touch nothing else.
+- **Send to agent** starts a new Claude in the same workspace, told to build the idea: it plans it with you, asks whether to build it, and once you agree builds all of it and runs its own check until that passes, and then marks it ready for you to check. Orca shows its terminal.
+- **Tab names:** those two name their terminal tab `refine: <slug>` and `build: <slug>` with `orca terminal rename`, because `agent.launch` takes no title. If that fails, the agent still starts and the log says why.
+- **States:** an idea counts as being built while an agent does any work on it: planning, refining, building, or fixing something you found. Refine and Send to agent mark it themselves, so that does not depend on the agent. Agents report the rest with `mark_idea`: `ready`, `normal` when they are done refining or stop early, and `building` when they start a fix or an idea they were not started on from the panel. Each mark needs a note of at most 300 characters. Nothing checks that an agent reports honestly, or at all: one that forgets to mark a refined idea `normal` leaves it as being built until its tab is closed.
+- **Whose mark it is:** the worker writes down the terminal of the agent it started, and the agent's MCP server takes the mark over when it sees its own terminal (`ORCA_TERMINAL_HANDLE`). If none does within a minute, the idea is normal again.
+- **Where states live:** in `~/Library/Caches/lo-edea/states/`. The history in the idea file mentions them, but nothing reads them from there. They last until Orca quits; the worker compares their age with that of its parent process, which is Orca. `LO_EDEA_STATES` names another folder, for the tests.
+- **History:** each idea file lists what happened to it under `history:` in its front matter, one line per event with the exact time: `captured`, `emojis`, `refine`, `send`, `building`, `ready`, `normal`, `stopped`, `renamed`, `archived` and `done`. Marks carry the agent's note, a rename the old name. The panel does not show it; press Edit. Each entry shows up in Git and keeps the file's modified time.
+- **History of older ideas** starts at the next event, with a `captured` entry from the `_Captured …_` line if there is one. Files already in `done/` and `archive/` get none.
+- **When an entry cannot be written**, because `history:` or the front matter was edited into something else or the file is not UTF-8, the file stays as it is and the action still goes through. `orca plugin logs` or the agent's answer says why. Deleting an idea is not logged.
+- **An agent that ends** takes its `building` marks along: its MCP server ends with it and clears them. If that was killed outright, the panel notices at its next refresh, within a minute. Either way the history gets a `stopped`. A `ready` idea stays ready.
+- **Done:** press Done on a ready idea, or tell the agent it is good and it calls `finish_idea`. Both move the file to `docs/ideas/done/`, which the panel does not list.
+- **Archive** moves the file to `docs/ideas/archive/`, which the panel does not list. A taken name gets `-2`, never an overwrite.
+- **Delete** asks first, then moves the file to the Trash with `/usr/bin/trash`, so it needs macOS 15 or later.
+- **No right-click menu:** Orca's panel components do not offer one (checked in 1.4.321), hence the buttons inside the expanded idea.
 - **Testing live updates:** use another project. Orca reloads the plugin when any file in this folder changes, `docs/ideas/` included, which refreshes the panel by itself.
-- **Capabilities:** `workspace:read` finds the focused workspace; `workspace:write` is only for opening a file in the editor.
+- **Capabilities:** `workspace:read` finds the focused workspace; `workspace:write` opens a file in the editor and shows the agent's terminal; `agent:launch` starts the agent.
 - **Idle workers:** Orca stops a worker after about 5 idle minutes, watcher included. The open panel asks again every minute, which keeps it alive.
 - **MCP paths:** `orca-plugin.json` names this Mac's `node` and this folder in full, because Orca starts MCP commands in the agent's project and offers no way to point at the plugin's folder. Change both if the folder moves or the plugin is published.
-- **Limits:** local workspaces only (no SSH), and only `.md` files directly inside `docs/ideas/`.
+- **`LO_EDEA_PROGRAMS`:** when set, `claude`, `codex` and `orca` are looked for only in the folders it lists (separated like `PATH`). The tests use it to stay away from the real ones.
+- **Limits:** local workspaces only (no SSH), and only `.md` files directly inside `docs/ideas/`. An idea that an agent adds has no progress bar, as the panel first sees it when its file is saved.
 - **`orca plugin inspect .`** fails while `node_modules/` exists, because it refuses symlinks. Dev loading skips that folder.
 
 Authoring guide for your Orca version: `orca skills get orca-plugin-authoring`.

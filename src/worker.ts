@@ -1,15 +1,24 @@
 // The plugin's own Node process. Panels cannot read files, so this reads, writes and watches
 // docs/ideas/ for them. Orca starts it on the panel's first request and transpiles it on load: no build step.
-import { basename } from 'node:path'
+import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { addIdea, IDEAS_FOLDER, readIdeas } from './ideas.ts'
-import type { IdeasView } from './protocol.ts'
-import { watchIdeas, type IdeasWatcher } from './watcher.ts'
+import { createIdeaJobs, type IdeaJobs } from './idea-jobs.ts'
+import { archiveIdea, DONE_FOLDER, finishIdea, IDEAS_FOLDER, logIdea, logStopped, requireIdeaFile, trashIdea } from './ideas.ts'
+import { MODELS } from './models.ts'
+import { runProgram } from './programs.ts'
+import { slugOf, type IdeasView } from './protocol.ts'
+import { dropGoneAgents, orcaStartedAt, readStates, startBuilding, watchStates } from './states.ts'
+import { watchIdeas } from './watcher.ts'
 
-let current: { workspaceId: string; path: string; watcher: IdeasWatcher } | null = null
+/** Naming a tab takes half a second. */
+const TAB_NAME_LIMIT_MS = 5_000
+
+let jobs: IdeaJobs | null = null
+let current: { workspaceId: string; path: string; watchers: { close(): void }[] } | null = null
 
 function stopWatching(): void {
-  current?.watcher.close()
+  current?.watchers.forEach((watcher) => watcher.close())
   current = null
 }
 
@@ -17,18 +26,18 @@ function stopWatching(): void {
 function follow(orca: OrcaWorkerApi, workspaceId: string, path: string): void {
   if (current?.workspaceId === workspaceId && current.path === path) return
   stopWatching()
+  const following: NonNullable<typeof current> = { workspaceId, path, watchers: [] }
+  current = following
+  const onChange = (): void => orca.panels.post('ideas.changed', { workspaceId })
+  const onError = (error: unknown): void => {
+    // Forget it, so the panel's next request starts fresh watchers.
+    if (current === following) stopWatching()
+    orca.log(`watching ${path} failed: ${String(error)}`)
+  }
   try {
-    const watcher = watchIdeas(
-      path,
-      () => orca.panels.post('ideas.changed', { workspaceId }),
-      (error) => {
-        // Forget it, so the panel's next request starts a fresh watcher.
-        if (current?.watcher === watcher) stopWatching()
-        orca.log(`watching ${path} failed: ${String(error)}`)
-      }
-    )
-    current = { workspaceId, path, watcher }
+    for (const watch of [watchIdeas, watchStates]) following.watchers.push(watch(path, onChange, onError))
   } catch (error) {
+    stopWatching()
     // The list still works; the panel's periodic refresh covers for the watcher.
     orca.log(`cannot watch ${path}: ${String(error)}`)
   }
@@ -47,7 +56,7 @@ const placeOf = ({ hostId }: Workspace): 'local' | 'remote' =>
 /** Orca names a project's main workspace after its branch, so `name` alone is often just "main". */
 const labelOf = ({ project, name }: Workspace): string => project || name
 
-async function list(orca: OrcaWorkerApi): Promise<IdeasView> {
+async function list(orca: OrcaWorkerApi, ideaJobs: IdeaJobs): Promise<IdeasView> {
   const context = await orca.host.call('workspace.readContext')
   if (!context?.workspaceId) {
     stopWatching()
@@ -64,32 +73,164 @@ async function list(orca: OrcaWorkerApi): Promise<IdeasView> {
   }
   // Watch first, then read: a change in between is posted rather than missed.
   follow(orca, workspace.id, workspace.path)
-  const ideas = await readIdeas(workspace.path)
-  return ideas
-    ? { status: 'ready', workspaceId: workspace.id, workspace: labelOf(workspace), ideas }
+  const listed = await ideaJobs.list(workspace.id, workspace.path)
+  return listed
+    ? { status: 'ready', workspaceId: workspace.id, workspace: labelOf(workspace), ...listed }
     : { status: 'missing-folder', workspaceId: workspace.id, workspace: labelOf(workspace) }
 }
 
-export default function activate(orca: OrcaWorkerApi): void {
-  orca.panels.handle('ideas.list', () => list(orca))
-
-  // By id, not focus: the idea belongs to the workspace the panel showed when it was typed.
-  orca.panels.handle('ideas.add', async ({ workspaceId, text }) => {
-    const workspace = await findWorkspace(orca, workspaceId)
-    if (!workspace) throw new Error('that workspace is gone')
-    if (placeOf(workspace) === 'remote') throw new Error(`${labelOf(workspace)} is on another host`)
-    return { status: 'added' as const, file: await addIdea(workspace.path, text) }
-  })
-
-  orca.panels.handle('ideas.open', async ({ workspaceId, file }) => {
-    if (basename(file) !== file || !/\.md$/i.test(file)) {
-      throw Object.assign(new Error(`not an idea file: ${file}`), { code: 'invalid_params' })
-    }
-    await orca.host.call('editor.open', { workspaceId, path: `${IDEAS_FOLDER}/${file}` })
-    return { status: 'opened' as const }
-  })
+/** By id, not focus: a change belongs to the workspace the panel showed when it was asked for. */
+async function localCheckout(orca: OrcaWorkerApi, workspaceId: string): Promise<string> {
+  const workspace = await findWorkspace(orca, workspaceId)
+  if (!workspace) throw new Error('that workspace is gone')
+  if (placeOf(workspace) === 'remote') throw new Error(`${labelOf(workspace)} is on another host`)
+  return workspace.path
 }
 
-export function deactivate(): void {
+/** `send` marks it as well. This is for when that mark does not reach the agent's MCP server. */
+const markFirst = (file: string): string =>
+  `First, call the \`mark_idea\` tool of the \`lo-edea\` MCP server with \`${file}\` and the state \`building\`, ` +
+  'which counts from now on, planning and questions included, and a short note on what you are about to do. ' +
+  "The front matter at the top of the idea's file is its history, such as what was tried before. Lo-Edea writes that, so never change it. "
+
+// Both prompts ask for a check the agent can run itself: it is the most cited way to get better work
+// out of Claude Code (code.claude.com/docs/en/best-practices, "Give Claude a check to run").
+const planPrompt = (file: string): string =>
+  `Build the idea in \`${IDEAS_FOLDER}/${file}\`. ${markFirst(file)}` +
+  'Then plan it with me before you build it: read it, look at how it would fit this project, ' +
+  'ask me about anything unclear, then propose a plan. ' +
+  'In the plan, say how you will check that it works, with something you can run yourself that clearly passes or fails, ' +
+  'such as a test, a command or a screenshot. ' +
+  'End the plan by asking me whether to build it, and do not change any files until I agree. ' +
+  'Once I agree, mark it `building` again with the plan in one line as the note. ' +
+  'Then build all of it without asking again, run that check, fix what fails and run it again until it passes, then show me its output. ' +
+  'Only when the whole idea is built and the check passes, mark it `ready`, with what you built and checked as the note, and leave it there for me to check. ' +
+  'If I say something is wrong with it, mark it `building` with that as the note before you fix it, and `ready` again once the check passes. ' +
+  'Only when I say it is good, call the `finish_idea` tool of the same server. ' +
+  `If you do not have those tools, skip the marks, and when I say it is good move the file to \`${IDEAS_FOLDER}/${DONE_FOLDER}/\` ` +
+  'yourself, without overwriting anything there.'
+
+const refinePrompt = (file: string): string =>
+  `Help me refine the idea in \`${IDEAS_FOLDER}/${file}\`. ${markFirst(file)}` +
+  'Then read it and search this codebase for what it touches. ' +
+  'Then interview me about what I meant until you could write the spec: a few questions at a time, ' +
+  'using your question tool if you have one. ' +
+  'Base them on what you found, skip anything the code already answers, and find out how we would tell that it works. ' +
+  'Then rewrite that file to say it: keep its name, the front matter at the top as it is, a `# ` heading with any emojis that end it now, and any `_Captured …_` line at the end, ' +
+  'and add a short "Done when" list of things that can be checked. ' +
+  'Before you finish, reread the file against my answers, and fix anything missing or anything I did not say. ' +
+  'Do not change any other file, and do not start building it. ' +
+  'When the file is done, or if we stop before that, mark the idea `normal`, with what was decided as the note. If you do not have that tool, skip the marks.'
+
+const logAbout = (orca: OrcaWorkerApi, file: string) => (line: string): void => orca.log(`${file}: ${line}`)
+
+/** Orca's plugin API cannot name a tab, but its command line can, and takes the same terminal ids. */
+async function nameTab(orca: OrcaWorkerApi, terminalId: string, title: string): Promise<void> {
+  try {
+    const args = ['terminal', 'rename', '--terminal', terminalId, '--title', title]
+    await runProgram('orca', args, AbortSignal.timeout(TAB_NAME_LIMIT_MS))
+  } catch (error) {
+    orca.log(`cannot name the agent's tab: ${String(error)}`)
+  }
+}
+
+type Launch = { checkout: string; workspaceId: string; file: string; prompt: string; tab: string; event: 'refine' | 'send' }
+
+async function send(orca: OrcaWorkerApi, { checkout, workspaceId, file, prompt, tab, event }: Launch): Promise<void> {
+  // Fails here, rather than starting an agent on an idea that is gone.
+  await stat(join(checkout, IDEAS_FOLDER, file))
+  const { terminalId } = await orca.host.call('agent.launch', { workspaceId, agent: 'claude', prompt })
+  try {
+    // Not left to the agent, which can forget.
+    await startBuilding(checkout, file, terminalId)
+  } catch (error) {
+    orca.log(`cannot mark ${file} as being built: ${String(error)}`)
+  }
+  await logIdea(checkout, file, { event }, logAbout(orca, file))
+  try {
+    await orca.host.call('terminal.focus', { terminalId })
+  } catch (error) {
+    // The agent is running; reporting a failure would invite a second one.
+    orca.log(`cannot show the agent's terminal: ${String(error)}`)
+  }
+  // Last, when the tab is sure to be there.
+  await nameTab(orca, terminalId, tab)
+}
+
+export default function activate(orca: OrcaWorkerApi): void {
+  const startedAt = orcaStartedAt().catch((error: unknown) => {
+    orca.log(`cannot tell when Orca started, so states from before that may show: ${String(error)}`)
+    return 0
+  })
+  const ideaJobs = createIdeaJobs({
+    readStates: async (checkout) => {
+      await logStopped(checkout, await dropGoneAgents(checkout), (line) => orca.log(line))
+      return readStates(checkout, await startedAt)
+    },
+    models: MODELS,
+    log: (line) => orca.log(line),
+    onChange: (workspaceId) => orca.panels.post('ideas.changed', { workspaceId })
+  })
+  jobs = ideaJobs
+
+  /** Runs `act` on an idea that keeps its name meanwhile. */
+  async function withIdea<T>(
+    { workspaceId, file }: { workspaceId: string; file: string },
+    act: (checkout: string) => Promise<T>
+  ): Promise<T> {
+    requireIdeaFile(file)
+    const checkout = await localCheckout(orca, workspaceId)
+    return ideaJobs.use(checkout, file, () => act(checkout))
+  }
+
+  orca.panels.handle('ideas.list', () => list(orca, ideaJobs))
+
+  orca.panels.handle('ideas.add', async ({ workspaceId, text, id }) => ({
+    status: 'added' as const,
+    file: await ideaJobs.add(await localCheckout(orca, workspaceId), text, id)
+  }))
+
+  orca.panels.handle('ideas.archive', (idea) =>
+    withIdea(idea, async (checkout) => ({ status: 'archived' as const, file: await archiveIdea(checkout, idea.file, logAbout(orca, idea.file)) }))
+  )
+
+  orca.panels.handle('ideas.finish', (idea) =>
+    withIdea(idea, async (checkout) => ({ status: 'finished' as const, file: await finishIdea(checkout, idea.file, logAbout(orca, idea.file)) }))
+  )
+
+  orca.panels.handle('ideas.delete', (idea) =>
+    withIdea(idea, async (checkout) => {
+      await trashIdea(checkout, idea.file)
+      return { status: 'deleted' as const }
+    })
+  )
+
+  orca.panels.handle('ideas.send', (idea) =>
+    withIdea(idea, async (checkout) => {
+      await send(orca, { ...idea, checkout, prompt: planPrompt(idea.file), tab: `build: ${slugOf(idea.file)}`, event: 'send' })
+      return { status: 'sent' as const }
+    })
+  )
+
+  orca.panels.handle('ideas.refine', (idea) =>
+    withIdea(idea, async (checkout) => {
+      await send(orca, { ...idea, checkout, prompt: refinePrompt(idea.file), tab: `refine: ${slugOf(idea.file)}`, event: 'refine' })
+      return { status: 'sent' as const }
+    })
+  )
+
+  orca.panels.handle('ideas.open', (idea) =>
+    withIdea(idea, async () => {
+      const { workspaceId, file } = idea
+      await orca.host.call('editor.open', { workspaceId, path: `${IDEAS_FOLDER}/${file}` })
+      return { status: 'opened' as const }
+    })
+  )
+}
+
+/** Orca waits up to 2 seconds for this. */
+export async function deactivate(): Promise<void> {
   stopWatching()
+  await jobs?.stop()
+  jobs = null
 }
