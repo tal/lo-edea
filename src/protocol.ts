@@ -24,12 +24,24 @@ export type IdeaState = 'normal' | 'building' | 'ready'
 /** While `naming` is running the file is about to get another name or its emojis, so nothing may use it. */
 export type ListedIdea = Idea & { naming: 'idle' | 'running'; state: IdeaState }
 
+/** An idea in docs/ideas/done/, where its `file` is. */
+export type DoneIdea = Idea & { doneAt: number }
+
 /** Which listed idea came from an `ideas.add` request, by that request's `id`. */
 export type AddedIdea = { id: string; file: string }
 
 /** `workspace` is what to call it on screen: the project's name when Orca knows it. */
 export type IdeasView =
-  | { status: 'ready'; workspaceId: string; workspace: string; ideas: ListedIdea[]; added: AddedIdea[] }
+  | {
+      status: 'ready'
+      workspaceId: string
+      workspace: string
+      /** The active ones, newest first. */
+      ideas: ListedIdea[]
+      /** Last finished first. */
+      done: DoneIdea[]
+      added: AddedIdea[]
+    }
   /** The workspace has no docs/ideas/ folder (yet: the worker watches for it). */
   | { status: 'missing-folder'; workspaceId: string; workspace: string }
   /** The workspace is on another host, where the worker cannot read files. */
@@ -61,8 +73,11 @@ declare module 'orca' {
     'ideas.refine': { input: { workspaceId: string; file: string }; output: { status: 'sent' } }
     /** Shows the terminal of the agent that is building an idea. Fails when that does not work, saying why. */
     'ideas.showAgent': { input: { workspaceId: string; file: string }; output: { status: 'shown' } }
-    /** Opens one idea in an Orca editor tab. */
-    'ideas.open': { input: { workspaceId: string; file: string }; output: { status: 'opened' } }
+    /** Opens one idea in an Orca editor tab; `folder` says where it is, an active one if left out. */
+    'ideas.open': {
+      input: { workspaceId: string; file: string; folder?: 'active' | 'done' }
+      output: { status: 'opened' }
+    }
   }
   interface PluginPanelEvents {
     /** Something under docs/ideas/ or an idea's state changed, or its `naming` ended: ask for `ideas.list` again. */

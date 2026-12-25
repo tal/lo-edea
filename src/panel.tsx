@@ -15,18 +15,20 @@ import {
   plugin,
   Progress,
   read,
+  RelativeTime,
   Row,
   set,
   Spinner,
   Stack,
   Text,
+  Toolbar,
   update,
   type IconName,
   type OrcaNode,
   type PanelContext,
   type Tone
 } from 'orca'
-import { slugOf, type Idea, type IdeasView, type IdeaState, type ListedIdea } from './protocol'
+import { slugOf, type DoneIdea, type Idea, type IdeasView, type IdeaState, type ListedIdea } from './protocol'
 
 /**
  * Orca stops a worker after 5 idle minutes, and its file watcher with it. Asking again while the
@@ -50,8 +52,39 @@ const saving = atom<NewIdea[]>([])
 const expanded = atom<{ key: string; step: 'actions' | 'confirm-delete' } | null>(null)
 const acting = atom<'idle' | 'working'>('idle')
 
-/** File names repeat between workspaces. */
-const ideaKey = (workspaceId: string, idea: Idea): string => `${workspaceId}/${idea.file}`
+/** File names repeat between workspaces, and between active and done ideas. */
+const ideaKey = (workspaceId: string, idea: Idea, folder: 'active' | 'done' = 'active'): string =>
+  `${workspaceId}/${folder}/${idea.file}`
+
+/** What can be shown or hidden, each apart from the others. */
+type Kind = IdeaState | 'done'
+/** `days` is how long ago a done idea may have been finished. */
+type Filter = { shown: Kind[]; days: number }
+const DEFAULT_FILTER: Filter = { shown: ['normal', 'building', 'ready'], days: 7 }
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** By workspace id. Not `persist: 'workspace'`, because the panel stays open when another workspace gets the focus. */
+const filters = atom<Record<string, Filter>>('filters', {}, {
+  persist: 'plugin',
+  version: 2,
+  // The first version, one choice at a time, was only in use for an hour.
+  migrate: () => ({})
+})
+const filterOf = (workspaceId: string): Filter => read(filters)[workspaceId] ?? DEFAULT_FILTER
+const setFilter = (workspaceId: string, change: Partial<Filter>): void =>
+  update(filters, (all) => ({ ...all, [workspaceId]: { ...filterOf(workspaceId), ...change } }))
+
+/** What the days field holds, which need not be a number; null when that is the filter's own `days`. */
+const typedDays = atom<{ workspaceId: string; text: string } | null>(null)
+
+/** Null for anything but a whole number from 1. */
+function parseDays(text: string): number | null {
+  const days = /^\d+$/.test(text.trim()) ? Number(text) : 0
+  return days >= 1 ? days : null
+}
+
+const doneIn = (ideas: DoneIdea[], { shown, days }: Filter): DoneIdea[] =>
+  shown.includes('done') ? ideas.filter(({ doneAt }) => Date.now() - doneAt <= days * DAY_MS) : []
 
 const MAX_NEW_TITLE = 80
 const shorten = (text: string): string => {
@@ -83,9 +116,9 @@ async function askForIdeas(request: number): Promise<void> {
   }
 }
 
-async function open(workspaceId: string, idea: Idea): Promise<void> {
+async function open(workspaceId: string, idea: Idea, folder: 'active' | 'done' = 'active'): Promise<void> {
   try {
-    await plugin.request('ideas.open', { workspaceId, file: idea.file })
+    await plugin.request('ideas.open', { workspaceId, file: idea.file, folder })
     set(problem, null)
   } catch (error) {
     report(`Could not open ${idea.file}: ${messageOf(error)}`)
@@ -97,6 +130,9 @@ async function add(workspaceId: string): Promise<void> {
   if (!text.trim()) return
   const id = `${Date.now()}-${Math.random()}`
   update(saving, (ideas) => [{ id, workspaceId, text }, ...ideas])
+  // Otherwise the new idea would seem to get lost.
+  const { shown } = filterOf(workspaceId)
+  if (!shown.includes('normal')) setFilter(workspaceId, { shown: [...shown, 'normal'] })
   // Cleared first: in this plugin's own folder the new file makes Orca reload the panel mid-save.
   set(draft, '')
   try {
@@ -185,6 +221,58 @@ function NewIdeaField({ workspaceId }: { workspaceId: string }) {
         disabled={!text.trim()}
         onPress={() => add(workspaceId)}
       />
+    </Row>
+  )
+}
+
+function FilterField({ workspaceId }: { workspaceId: string }) {
+  const { shown } = filterOf(workspaceId)
+  const toggle = (kind: Kind): void => {
+    if (kind === 'done') set(typedDays, null)
+    setFilter(workspaceId, { shown: shown.includes(kind) ? shown.filter((one) => one !== kind) : [...shown, kind] })
+  }
+  return (
+    <Stack gap="xs">
+      <Toolbar label="Show" gap="xs">
+        {KINDS.map(({ kind, label, tone }) => (
+          <Button
+            key={kind}
+            size="sm"
+            variant={shown.includes(kind) ? 'solid' : 'outline'}
+            tone={tone}
+            tooltip={`${shown.includes(kind) ? 'Hide' : 'Show'} ${kind} ideas`}
+            onPress={() => toggle(kind)}
+          >
+            {label}
+          </Button>
+        ))}
+      </Toolbar>
+      {shown.includes('done') ? <DaysField workspaceId={workspaceId} /> : null}
+    </Stack>
+  )
+}
+
+function DaysField({ workspaceId }: { workspaceId: string }) {
+  const typed = read(typedDays)
+  const text = typed?.workspaceId === workspaceId ? typed.text : String(filterOf(workspaceId).days)
+  return (
+    <Row gap="xs">
+      <Text size="sm">Done in the last</Text>
+      <Box width={56} shrink={false}>
+        <Input
+          label="Days"
+          labelHidden
+          maxLength={5}
+          value={text}
+          invalid={parseDays(text) === null}
+          onChange={(value) => {
+            set(typedDays, { workspaceId, text: value })
+            const days = parseDays(value)
+            if (days !== null) setFilter(workspaceId, { days })
+          }}
+        />
+      </Box>
+      <Text size="sm">days</Text>
     </Row>
   )
 }
@@ -330,6 +418,14 @@ const LOOKS: Record<IdeaState, { icon: IconName; border: Tone | null }> = {
 }
 const STATES: readonly IdeaState[] = ['normal', 'building', 'ready']
 
+/** The filter's buttons, in the colors of the bar. */
+const KINDS: readonly { kind: Kind; label: string; tone: Tone }[] = [
+  { kind: 'normal', label: 'Normal', tone: 'neutral' },
+  { kind: 'building', label: 'Building', tone: 'warning' },
+  { kind: 'ready', label: 'Ready', tone: 'accent' },
+  { kind: 'done', label: 'Done', tone: 'success' }
+]
+
 /**
  * A solid block of color. Orca fills a box with only a faint tint but draws borders in the full color, so this is made
  * of boxes that are nothing but border.
@@ -373,6 +469,8 @@ function StateBar({ ideas, newIdeas }: { ideas: ListedIdea[]; newIdeas: NewIdea[
   )
 }
 
+const titleOf = (idea: Idea): string => `${[idea.emoji, slugOf(idea.file)].filter(Boolean).join(' ')}: ${idea.title}`
+
 /**
  * Pressing an idea grows it into a card with its buttons inside. Pressing again shrinks it, or goes to the agent that
  * is building it; such an idea has a button to shrink it.
@@ -391,7 +489,7 @@ function IdeaRow({ workspaceId, idea }: IdeaProps) {
     <List>
       <ListItem
         icon={look.icon}
-        title={`${[idea.emoji, slugOf(idea.file)].filter(Boolean).join(' ')}: ${idea.title}`}
+        title={titleOf(idea)}
         description={idea.summary}
         onPress={press}
       />
@@ -413,6 +511,43 @@ function IdeaRow({ workspaceId, idea }: IdeaProps) {
   )
 }
 
+/** Only for looking back, so the one thing to do with it is open its file. */
+function DoneRow({ workspaceId, idea }: { workspaceId: string; idea: DoneIdea }) {
+  const key = ideaKey(workspaceId, idea, 'done')
+  const step = read(expanded)?.key === key ? 'actions' : 'collapsed'
+  return (
+    <Box border={step !== 'collapsed'} radius="md" background={step === 'collapsed' ? 'none' : 'card'}>
+      <Row gap="sm">
+        <Box grow minWidth={0}>
+          <List>
+            <ListItem
+              icon="check"
+              title={titleOf(idea)}
+              description={idea.summary}
+              onPress={() => {
+                set(problem, null)
+                set(expanded, step === 'collapsed' ? { key, step: 'actions' } : null)
+              }}
+            />
+          </List>
+        </Box>
+        <Box shrink={false} paddingX="xs">
+          <Text size="xs" muted>
+            <RelativeTime at={idea.doneAt} />
+          </Text>
+        </Box>
+      </Row>
+      {step === 'collapsed' ? null : (
+        <Box padding="sm" align="start">
+          <Button size="sm" variant="outline" icon="edit" onPress={() => open(workspaceId, idea, 'done')}>
+            Edit
+          </Button>
+        </Box>
+      )}
+    </Box>
+  )
+}
+
 /** New ideas in this workspace, up to the moment the list has their file. */
 function savingIn(now: IdeasView): NewIdea[] {
   if (now.status !== 'ready' && now.status !== 'missing-folder') return []
@@ -420,15 +555,49 @@ function savingIn(now: IdeasView): NewIdea[] {
   return read(saving).filter(({ id, workspaceId }) => workspaceId === now.workspaceId && !listed.includes(id))
 }
 
-function Ideas({ workspaceId, ideas, newIdeas }: { workspaceId: string; ideas: ListedIdea[]; newIdeas: NewIdea[] }) {
+type Lists = { ideas: ListedIdea[]; newIdeas: NewIdea[]; done: DoneIdea[] }
+
+/** What is left of the lists after the workspace's filter. */
+function shownIn(workspaceId: string, { ideas, newIdeas, done }: Lists): Lists {
+  const filter = filterOf(workspaceId)
+  return {
+    ideas: ideas.filter(({ state }) => filter.shown.includes(state)),
+    newIdeas: filter.shown.includes('normal') ? newIdeas : [],
+    done: doneIn(done, filter)
+  }
+}
+
+const countOf = ({ ideas, newIdeas, done }: Lists): number => ideas.length + newIdeas.length + done.length
+
+function NothingShown({ workspaceId }: { workspaceId: string }) {
+  const { shown, days } = filterOf(workspaceId)
+  if (shown.length === 0) return <EmptyState icon="filter" title="Every filter is off" description="Turn one on above." />
+  const states = STATES.filter((state) => shown.includes(state))
+  if (states.length === STATES.length && !shown.includes('done')) {
+    return <EmptyState icon="lightbulb" title="No ideas yet" description="Type one above, or add a .md file to docs/ideas/." />
+  }
+  const missing = [
+    ...(states.length > 0 ? [`no ${states.join(' or ')} ideas`] : []),
+    ...(shown.includes('done') ? [`nothing done in the last ${days === 1 ? 'day' : `${days} days`}`] : [])
+  ].join(', and ')
+  return <EmptyState icon="filter" title={`${missing[0]!.toUpperCase()}${missing.slice(1)}`} />
+}
+
+/** The bar is about all active ideas, so it also tells what the filter leaves out. */
+function Ideas({ workspaceId, lists }: { workspaceId: string; lists: Lists }) {
+  const shown = shownIn(workspaceId, lists)
   return (
     <Stack gap="xs">
-      <StateBar ideas={ideas} newIdeas={newIdeas} />
-      {newIdeas.map(({ id, text }) => (
+      {lists.ideas.length + lists.newIdeas.length > 0 ? <StateBar ideas={lists.ideas} newIdeas={lists.newIdeas} /> : null}
+      {countOf(shown) === 0 ? <NothingShown workspaceId={workspaceId} /> : null}
+      {shown.newIdeas.map(({ id, text }) => (
         <SavingRow key={id} text={text} />
       ))}
-      {ideas.map((idea) => (
+      {shown.ideas.map((idea) => (
         <IdeaRow key={ideaKey(workspaceId, idea)} workspaceId={workspaceId} idea={idea} />
+      ))}
+      {shown.done.map((idea) => (
+        <DoneRow key={ideaKey(workspaceId, idea, 'done')} workspaceId={workspaceId} idea={idea} />
       ))}
     </Stack>
   )
@@ -451,7 +620,7 @@ function Body() {
         />
       )
     case 'missing-folder':
-      if (newIdeas.length > 0) return <Ideas workspaceId={now.workspaceId} ideas={[]} newIdeas={newIdeas} />
+      if (newIdeas.length > 0) return <Ideas workspaceId={now.workspaceId} lists={{ ideas: [], newIdeas, done: [] }} />
       return (
         <EmptyState
           icon="lightbulb"
@@ -460,17 +629,17 @@ function Body() {
         />
       )
     case 'ready':
-      if (now.ideas.length + newIdeas.length === 0) {
-        return <EmptyState icon="lightbulb" title="No ideas yet" description="Type one above, or add a .md file to docs/ideas/." />
-      }
-      return <Ideas workspaceId={now.workspaceId} ideas={now.ideas} newIdeas={newIdeas} />
+      return <Ideas workspaceId={now.workspaceId} lists={{ ideas: now.ideas, newIdeas, done: now.done }} />
   }
 }
 
 export default function Panel() {
   const now = read(view)
   const error = read(problem)
-  const count = now.status === 'ready' ? now.ideas.length + savingIn(now).length : 0
+  const count =
+    now.status === 'ready'
+      ? countOf(shownIn(now.workspaceId, { ideas: now.ideas, newIdeas: savingIn(now), done: now.done }))
+      : 0
   return (
     <Stack gap="md">
       <Row justify="between">
@@ -490,6 +659,7 @@ export default function Panel() {
       {now.status === 'ready' || now.status === 'missing-folder' ? (
         <NewIdeaField workspaceId={now.workspaceId} />
       ) : null}
+      {now.status === 'ready' ? <FilterField workspaceId={now.workspaceId} /> : null}
       {error ? (
         <Callout tone="danger" title="Something went wrong">
           <Text>{error.text}</Text>

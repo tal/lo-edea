@@ -4,7 +4,7 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { createIdeaJobs, type IdeaJobs } from './idea-jobs.ts'
-import { archiveIdea, DONE_FOLDER, finishIdea, IDEAS_FOLDER, logIdea, logStopped, requireIdeaFile, trashIdea } from './ideas.ts'
+import { archiveIdea, DONE_FOLDER, finishIdea, IDEAS_FOLDER, logIdea, logStopped, readDoneIdeas, requireIdeaFile, trashIdea } from './ideas.ts'
 import { MODELS } from './models.ts'
 import { runProgram } from './programs.ts'
 import { slugOf, type IdeasView } from './protocol.ts'
@@ -73,9 +73,9 @@ async function list(orca: OrcaWorkerApi, ideaJobs: IdeaJobs): Promise<IdeasView>
   }
   // Watch first, then read: a change in between is posted rather than missed.
   follow(orca, workspace.id, workspace.path)
-  const listed = await ideaJobs.list(workspace.id, workspace.path)
+  const [listed, done] = await Promise.all([ideaJobs.list(workspace.id, workspace.path), readDoneIdeas(workspace.path)])
   return listed
-    ? { status: 'ready', workspaceId: workspace.id, workspace: labelOf(workspace), ...listed }
+    ? { status: 'ready', workspaceId: workspace.id, workspace: labelOf(workspace), ...listed, done }
     : { status: 'missing-folder', workspaceId: workspace.id, workspace: labelOf(workspace) }
 }
 
@@ -242,13 +242,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   )
 
-  orca.panels.handle('ideas.open', (idea) =>
-    withIdea(idea, async () => {
-      const { workspaceId, file } = idea
-      await orca.host.call('editor.open', { workspaceId, path: `${IDEAS_FOLDER}/${file}` })
+  orca.panels.handle('ideas.open', async (idea) => {
+    const { workspaceId, file, folder = 'active' } = idea
+    const open = async (path: string) => {
+      await orca.host.call('editor.open', { workspaceId, path })
       return { status: 'opened' as const }
-    })
-  )
+    }
+    if (folder === 'active') return withIdea(idea, () => open(`${IDEAS_FOLDER}/${file}`))
+    // Done ideas keep their names, so this one has nothing to wait for, not even an active idea with the same name.
+    requireIdeaFile(file)
+    return open(`${IDEAS_FOLDER}/${DONE_FOLDER}/${file}`)
+  })
 }
 
 /** Orca waits up to 2 seconds for this. */

@@ -5,9 +5,9 @@ import { link, mkdir, readdir, rename, stat, unlink, writeFile } from 'node:fs/p
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { splitEmoji } from './emoji.ts'
-import { editInPlace, logEvent, readSteady, startOf, tryEntry, type HistoryEntry, type Log } from './history.ts'
+import { editInPlace, lastTimeOf, logEvent, readSteady, startOf, tryEntry, type HistoryEntry, type Log } from './history.ts'
 import { isLongName, pickEmoji, pickName, plainSlug, slugKey, type IdeaText, type Naming } from './naming.ts'
-import type { Idea } from './protocol.ts'
+import type { DoneIdea, Idea } from './protocol.ts'
 import { setState } from './states.ts'
 
 export const IDEAS_FOLDER = 'docs/ideas'
@@ -56,20 +56,10 @@ export function parseIdea(file: string, content: string): Omit<Idea, 'modifiedAt
 const isMissing = (error: unknown): boolean =>
   ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException)?.code ?? '')
 
-async function readIdea(folder: string, file: string): Promise<Idea | null> {
-  try {
-    const { content, mtimeMs } = await readSteady(join(folder, file))
-    return { ...parseIdea(file, content), modifiedAt: mtimeMs }
-  } catch (error) {
-    // Deleted between listing and reading.
-    if (isMissing(error)) return null
-    throw error
-  }
-}
+type IdeaFile = Awaited<ReturnType<typeof readSteady>>
 
-/** Newest first; null when the checkout has no docs/ideas/ folder. */
-export async function readIdeas(checkout: string): Promise<Idea[] | null> {
-  const folder = join(checkout, IDEAS_FOLDER)
+/** Every Markdown file directly in a folder; null when there is no such folder. */
+async function readFolder<T>(folder: string, parse: (file: string, read: IdeaFile) => T): Promise<T[] | null> {
   let files: string[]
   try {
     const entries = await readdir(folder, { withFileTypes: true })
@@ -80,10 +70,38 @@ export async function readIdeas(checkout: string): Promise<Idea[] | null> {
     if (isMissing(error)) return null
     throw error
   }
-  const ideas = await Promise.all(files.map((file) => readIdea(folder, file)))
-  return ideas
-    .filter((idea) => idea !== null)
-    .sort((a, b) => b.modifiedAt - a.modifiedAt || a.file.localeCompare(b.file))
+  const ideas = await Promise.all(
+    files.map(async (file) => {
+      try {
+        return [parse(file, await readSteady(join(folder, file)))]
+      } catch (error) {
+        // Deleted between listing and reading.
+        if (isMissing(error)) return []
+        throw error
+      }
+    })
+  )
+  return ideas.flat()
+}
+
+/** Newest first; null when the checkout has no docs/ideas/ folder. */
+export async function readIdeas(checkout: string): Promise<Idea[] | null> {
+  const ideas = await readFolder(join(checkout, IDEAS_FOLDER), (file, { content, mtimeMs }): Idea => ({
+    ...parseIdea(file, content),
+    modifiedAt: mtimeMs
+  }))
+  return ideas && ideas.sort((a, b) => b.modifiedAt - a.modifiedAt || a.file.localeCompare(b.file))
+}
+
+/** The ideas in docs/ideas/done/, last finished first. */
+export async function readDoneIdeas(checkout: string): Promise<DoneIdea[]> {
+  const ideas = await readFolder(join(checkout, IDEAS_FOLDER, DONE_FOLDER), (file, { content, mtimeMs, ctimeMs }): DoneIdea => ({
+    ...parseIdea(file, content),
+    modifiedAt: mtimeMs,
+    // Without a history entry, `ctimeMs` is the best guess: moving a file sets it, but leaves the modified time alone.
+    doneAt: lastTimeOf(content, 'done') ?? ctimeMs
+  }))
+  return (ideas ?? []).sort((a, b) => b.doneAt - a.doneAt || a.file.localeCompare(b.file))
 }
 
 /** At most `max` characters, cut between words when there is a gap to cut at. */

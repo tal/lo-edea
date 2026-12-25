@@ -59,6 +59,14 @@ function formatEntry({ event, at = new Date(), via, emojis, from, note }: Histor
   return `- { ${fields.join(', ')} }`
 }
 
+/** When an event last happened, from an entry as `formatEntry` writes it; null without one. */
+export function lastTimeOf(content: string, event: HistoryEvent): number | null {
+  const inside = FRONT_MATTER.exec(content)![4] ?? ''
+  const entries = inside.matchAll(/^ *- \{ at: ([^\s,]+), event: (\w+)(?=[ ,])/gm)
+  const times = [...entries].filter((entry) => entry[2] === event).map((entry) => Date.parse(entry[1]!))
+  return times.filter((time) => !Number.isNaN(time)).at(-1) ?? null
+}
+
 /** For an idea from before there was history: its `_Captured … via …._` line, which has local time to the minute. */
 function capturedIn(content: string): HistoryEntry[] {
   const lines = content.slice(startOf(content)).matchAll(/^_Captured (\w+ \d{1,2}, \d{4}) at (\d{1,2}:\d{2}\s[AP]M) via (.+)\._\s*$/gm)
@@ -127,11 +135,13 @@ async function openLocked(path: string, flags: number, lock: number): Promise<Fi
   }
 }
 
-/** The file and its modified time, never halfway through an edit by `editInPlace`. */
-export async function readSteady(path: string): Promise<{ content: string; mtimeMs: number }> {
+/** The file and its times, never halfway through an edit by `editInPlace`. */
+export async function readSteady(path: string): Promise<{ content: string; mtimeMs: number; ctimeMs: number }> {
   const handle = await openLocked(path, constants.O_RDONLY, LOCK.shared)
   try {
-    return { content: await handle.readFile('utf8'), mtimeMs: (await handle.stat()).mtimeMs }
+    const content = await handle.readFile('utf8')
+    const { mtimeMs, ctimeMs } = await handle.stat()
+    return { content, mtimeMs, ctimeMs }
   } finally {
     await handle.close()
   }

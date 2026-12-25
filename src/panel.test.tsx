@@ -1,5 +1,5 @@
 // Runs in Node with the same runtime and checks Orca uses.
-import { afterEach, assert, hostError, mockHost, mount, test, type TestPanel } from 'orca/testing'
+import { afterEach, assert, hostError, mockHost, mount, stored, test, type TestElement, type TestPanel } from 'orca/testing'
 import * as panelModule from './panel'
 import type { IdeasView } from './protocol'
 
@@ -15,8 +15,14 @@ const ready = (...titles: string[]): Ready => ({
   workspaceId: 'w1',
   workspace: 'demo',
   ideas: titles.map((title) => ({ file: `${title}.md`, title, emoji: '', summary: '', modifiedAt: 0, naming: 'idle', state: 'normal' })),
+  done: [],
   added: []
 })
+
+/** The filter's buttons say in their tooltip what a press does. */
+const isFilter = ({ props }: TestElement): boolean => /^(Show|Hide) \w+ ideas$/.test(String(props.tooltip))
+/** The buttons inside an expanded idea. */
+const ideaButtons = (text?: string) => panel!.findAll({ type: 'Button', text }).filter((button) => !isFilter(button))
 
 test('lists ideas, refreshes when the worker reports a change, and opens one', async () => {
   let answer: IdeasView = ready('sonar')
@@ -39,10 +45,10 @@ test('lists ideas, refreshes when the worker reports a change, and opens one', a
   const items = panel.findAll({ type: 'ListItem' })
   assert.equal(items.length, 2)
 
-  assert.equal(panel.find({ type: 'Button' }), null)
+  assert.deepEqual(ideaButtons(), [])
   await panel.press(items[0]!)
   await panel.press({ type: 'Button', text: 'Edit' })
-  assert.deepEqual(opened, [{ workspaceId: 'w1', file: 'radar.md' }])
+  assert.deepEqual(opened, [{ workspaceId: 'w1', file: 'radar.md', folder: 'active' }])
   assert.deepEqual(panel.errors, [])
   assert.deepEqual(panel.refusals, [])
 })
@@ -139,7 +145,7 @@ test('expands one idea at a time, and shrinks it again', async () => {
   await press(1)
   assert.equal(panel.findAll({ type: 'IconButton', label: 'Archive' }).length, 1)
   await press(1)
-  assert.equal(panel.find({ type: 'Button' }), null)
+  assert.deepEqual(ideaButtons(), [])
 })
 
 test('refines, sends, archives and deletes the expanded idea, asking before it deletes', async () => {
@@ -271,7 +277,7 @@ test('a new idea shows at once with a bar and no buttons, and only once when it 
   assert.equal(panel.find({ type: 'EmptyState' }), null)
   assert.deepEqual([titles(), bars()], [['a'], 1])
   assert.equal(panel.find({ type: 'ListItem' })?.props.onPress, undefined)
-  assert.equal(panel.find({ type: 'Button' }), null)
+  assert.deepEqual(ideaButtons(), [])
 
   // The next one does not have to wait for it.
   await addWithoutWaiting('b')
@@ -330,7 +336,7 @@ test('an idea that is being renamed has a bar and its buttons are off, until it 
   let answer: IdeasView = naming
   panel = await mount(panelModule, { host: mockHost({ requests: { 'ideas.list': () => answer } }) })
   assert.equal(bars(), 1)
-  const buttons = () => [...panel!.findAll({ type: 'Button' }), ...panel!.findAll({ type: 'IconButton' })]
+  const buttons = () => [...ideaButtons(), ...panel!.findAll({ type: 'IconButton' })]
     .filter(({ props }) => !['Refresh', 'Add idea'].includes(String(props.label)))
     .map(({ props }) => props.disabled === true ? 'off' : 'on')
   await panel.press(panel.findAll({ type: 'ListItem' })[0]!)
@@ -380,12 +386,12 @@ test('ideas look different while being built and when ready, and only a ready on
 
   for (const [index, buttons] of [[0, 0], [1, 0], [2, 1]] as const) {
     await panel.press(panel.findAll({ type: 'ListItem' })[index]!)
-    assert.equal(panel.findAll({ type: 'Button', text: 'Done' }).length, buttons)
+    assert.equal(ideaButtons('Done').length, buttons)
   }
   // The color stays while the idea is open.
   assert.deepEqual(looks()[2], ['check', 'accent'])
 
-  await panel.press({ type: 'Button', text: 'Done' })
+  await panel.press(ideaButtons('Done')[0]!)
   assert.deepEqual(finished, [{ workspaceId: 'w1', file: 'sonar.md' }])
   assert.deepEqual(titles(), ['dish: dish', 'radar: radar'])
   assert.deepEqual([panel.errors, panel.warnings, panel.refusals], [[], [], []])
@@ -393,7 +399,7 @@ test('ideas look different while being built and when ready, and only a ready on
 
 /** The chunks of the bar: how many ideas, in what color, how wide. */
 const chunks = () => {
-  const counts = panel!.findAll({ type: 'Text' })
+  const counts = panel!.findAll({ type: 'Text', text: /^\d+$/ })
   return boxes(panel!.tree(), ({ minWidth }) => minWidth === 24).map((chunk, index) => {
     const lines = boxes(chunk, ({ height }) => height === 2).map(({ props }) => props?.border)
     return [counts[index]?.text, [...new Set(lines)].join(), chunk.props?.width]
@@ -416,6 +422,147 @@ test('the bar has a chunk per state, as wide as its share, counts new ideas as n
   await panel.settled()
   assert.deepEqual(chunks(), [['3', 'neutral', '50%'], ['1', 'warning', '17%'], ['2', 'accent', '33%']])
   assert.deepEqual([panel.errors, panel.warnings], [[], []])
+})
+
+const DAY = 24 * 60 * 60 * 1000
+const doneIdea = (title: string, daysAgo: number): Ready['done'][number] => ({
+  file: `${title}.md`, title, emoji: '', summary: '', modifiedAt: 0, doneAt: Date.now() - daysAgo * DAY
+})
+/** One active idea per state, and done ones from 6 and 8 days ago. The first has the name of an active one. */
+const mixed = (): Ready => {
+  const view = ready('dish', 'radar', 'sonar')
+  view.ideas[1]!.state = 'building'
+  view.ideas[2]!.state = 'ready'
+  return { ...view, done: [doneIdea('dish', 6), doneIdea('mast', 8)] }
+}
+const badge = () => panel!.find({ type: 'Badge' })?.text
+const daysField = () => panel!.find({ type: 'Input', label: 'Days' })
+const filterButtons = () => panel!.findAll({ type: 'Button' }).filter(isFilter)
+/** The filters that are on. */
+const filtersOn = () => filterButtons().filter(({ props }) => props.variant === 'solid').map(({ text }) => text)
+const toggle = async (...names: string[]) => {
+  for (const name of names) await panel!.press(filterButtons().find(({ text }) => text === name)!)
+}
+
+test('each filter goes on and off apart from the others, and the bar keeps counting all active ideas', async () => {
+  panel = await mount(panelModule, { host: mockHost({ requests: { 'ideas.list': mixed } }) })
+  const rows = { Normal: 'dish: dish', Building: 'radar: radar', Ready: 'sonar: sonar', Done: 'dish: dish' }
+  const names = Object.keys(rows) as (keyof typeof rows)[]
+  assert.deepEqual(filterButtons().map(({ text }) => text), names)
+  assert.deepEqual(filtersOn(), ['Normal', 'Building', 'Ready'])
+  const bar = chunks()
+  assert.equal(bar.length, 3)
+  // Every combination.
+  for (let bits = 0; bits < 16; bits++) {
+    const wanted = names.filter((_, index) => bits & (1 << index))
+    await toggle(...names.filter((name) => wanted.includes(name) !== filtersOn().includes(name)))
+    assert.deepEqual(filtersOn(), wanted)
+    assert.deepEqual(titles(), wanted.map((name) => rows[name]))
+    assert.equal(badge(), String(wanted.length))
+    assert.equal(daysField() !== null, wanted.includes('Done'))
+    assert.deepEqual(chunks(), bar)
+  }
+  assert.deepEqual([panel.errors, panel.warnings, panel.refusals], [[], [], []])
+})
+
+test('done ideas are those from the last n days, and a number that makes no sense changes nothing', async () => {
+  panel = await mount(panelModule, { host: mockHost({ requests: { 'ideas.list': mixed } }) })
+  await toggle('Normal', 'Building', 'Ready', 'Done')
+  assert.equal(panel.valueOf({ label: 'Days' }), '7')
+  assert.deepEqual(titles(), ['dish: dish'])
+  const type = (text: string) => panel!.type({ label: 'Days' }, text, { replace: true })
+  await type('9')
+  assert.deepEqual(titles(), ['dish: dish', 'mast: mast'])
+  for (const wrong of ['', '0', '-3', 'x']) {
+    await type(wrong)
+    assert.equal(daysField()?.props.invalid, true, wrong)
+    assert.deepEqual(titles(), ['dish: dish', 'mast: mast'], wrong)
+  }
+  // Typed one by one, so the 2 counted for a moment.
+  await type('2.5')
+  assert.equal(daysField()?.props.invalid, true)
+  assert.deepEqual(titles(), [])
+  await type('3')
+  assert.equal(daysField()?.props.invalid, false)
+  assert.deepEqual(titles(), [])
+  assert.equal(panel.find({ type: 'EmptyState' })?.props.title, 'Nothing done in the last 3 days')
+})
+
+test('a done idea says when it was finished and only offers to open its file', async () => {
+  const opened: unknown[] = []
+  const host = mockHost({
+    requests: {
+      'ideas.list': mixed,
+      'ideas.open': (input) => {
+        opened.push(input)
+        return { status: 'opened' }
+      }
+    }
+  })
+  panel = await mount(panelModule, { host })
+  // The active idea with the same name being open does not open the done one.
+  await panel.press(panel.findAll({ type: 'ListItem' })[0]!)
+  await toggle('Normal', 'Building', 'Ready', 'Done')
+  assert.deepEqual(ideaButtons(), [])
+  assert.equal(panel.findAll({ type: 'RelativeTime' }).length, 1)
+  await panel.press({ type: 'ListItem' })
+  assert.equal(ideaButtons().length, 1)
+  await panel.press({ type: 'Button', text: 'Edit' })
+  assert.deepEqual(opened, [{ workspaceId: 'w1', file: 'dish.md', folder: 'done' }])
+})
+
+test('each workspace keeps its own filter, also when the panel is opened again', async () => {
+  let answer = mixed()
+  const host = mockHost({ requests: { 'ideas.list': () => answer } })
+  const context = { branch: 'main', displayName: 'other', terminals: [] }
+  const focus = async (workspaceId: string) => {
+    answer = { ...mixed(), workspaceId }
+    await panel!.emit('workspace.changed', { context })
+  }
+  panel = await mount(panelModule, { host })
+  await toggle('Normal', 'Building', 'Ready', 'Done')
+  await panel.type({ label: 'Days' }, '9', { replace: true })
+  await focus('w2')
+  assert.deepEqual(filtersOn(), ['Normal', 'Building', 'Ready'])
+  await toggle('Ready')
+
+  const filters = stored(panel.persisted.plugin.filters, 2)
+  await panel.unmount()
+  panel = await mount(panelModule, { host, persisted: { plugin: { filters } } })
+  assert.deepEqual(filtersOn(), ['Normal', 'Building'])
+  await focus('w1')
+  assert.deepEqual([filtersOn(), panel.valueOf({ label: 'Days' })], [['Done'], '9'])
+  assert.deepEqual(titles(), ['dish: dish', 'mast: mast'])
+})
+
+test('a filter saved by the first version, one choice at a time, starts over', async () => {
+  const filters = stored({ w1: { show: 'done', days: 3 } }, 1)
+  panel = await mount(panelModule, { host: mockHost({ requests: { 'ideas.list': mixed } }), persisted: { plugin: { filters } } })
+  assert.deepEqual(filtersOn(), ['Normal', 'Building', 'Ready'])
+  assert.deepEqual(panel.errors, [])
+})
+
+test('adding an idea turns Normal on, so the new idea shows, and leaves the other filters alone', async () => {
+  const host = mockHost({
+    requests: { 'ideas.list': mixed, 'ideas.add': () => ({ status: 'added', file: 'x.md' }) }
+  })
+  panel = await mount(panelModule, { host })
+  await toggle('Normal', 'Ready', 'Done')
+  assert.deepEqual(filtersOn(), ['Building', 'Done'])
+  await panel.type({ label: 'New idea' }, 'x', { submit: true })
+  assert.deepEqual(filtersOn(), ['Normal', 'Building', 'Done'])
+})
+
+test('says what is missing when the filters leave nothing', async () => {
+  panel = await mount(panelModule, { host: mockHost({ requests: { 'ideas.list': () => ready() } }) })
+  const title = () => panel!.find({ type: 'EmptyState' })?.props.title
+  assert.equal(title(), 'No ideas yet')
+  await toggle('Normal')
+  assert.equal(title(), 'No building or ready ideas')
+  await toggle('Ready', 'Done')
+  assert.equal(title(), 'No building ideas, and nothing done in the last 7 days')
+  await toggle('Building', 'Done')
+  assert.equal(title(), 'Every filter is off')
 })
 
 test('pressing an expanded idea goes to its agent while it is being built, and shrinks it otherwise', async () => {

@@ -466,6 +466,28 @@ test('one file tells the whole life of an idea', async () => {
   assert.deepEqual(running.logs, ["cannot name the agent's tab: Error: orca was not found"])
 })
 
+test('lists done ideas apart, leaves their names and emojis alone, and opens one', async () => {
+  await mkdir(ideaPath('done'), { recursive: true })
+  const long = 'one-two-three-four-five-six-seven.md'
+  await writeFile(ideaPath(`done/${long}`), '# Old one\n')
+  await writeFile(ideaPath('sonar.md'), '# Sonar 📡🚢\n')
+  const running = await start()
+  const list = async () => {
+    const view = await running.request('ideas.list')
+    assert.equal(view.status, 'ready')
+    return view as Extract<typeof view, { status: 'ready' }>
+  }
+  assert.deepEqual((await list()).done.map(({ file }) => file), [long])
+  await running.request('ideas.finish', { workspaceId: 'w1', file: 'sonar.md' })
+  const { ideas, done } = await list()
+  assert.deepEqual([ideas, done.length], [[], 2])
+  assert.equal(await readFile(ideaPath(`done/${long}`), 'utf8'), '# Old one\n')
+
+  await running.request('ideas.open', { workspaceId: 'w1', file: long, folder: 'done' })
+  assert.deepEqual(running.host.callsOf('editor.open'), [{ workspaceId: 'w1', path: `docs/ideas/done/${long}` }])
+  await assert.rejects(running.request('ideas.open', { workspaceId: 'w1', file: '../sonar.md', folder: 'done' }))
+})
+
 const show = (running: TestWorker, file: string) => running.request('ideas.showAgent', { workspaceId: 'w1', file })
 
 test('shows the pane of the agent it started, before and after that agent takes the mark over', async () => {

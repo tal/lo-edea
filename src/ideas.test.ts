@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, assert, beforeEach, test } from 'orca/testing'
-import { addEmoji, addIdea, archiveIdea, finishIdea, formatIdea, parseIdea, renameLongIdea, trashIdea } from './ideas'
+import { addEmoji, addIdea, archiveIdea, finishIdea, formatIdea, parseIdea, readDoneIdeas, renameLongIdea, trashIdea } from './ideas'
 import type { Naming } from './naming'
 import { eventsOf, readHistory, splitHistory } from './test-history'
 
@@ -303,4 +303,38 @@ test('an idea whose front matter cannot take an entry still gets its emojis, its
   await finishIdea(checkout, 'ping.md', log)
   assert.equal(await readFile(folder('done/ping.md'), 'utf8'), '---\nhistory: mine\n---\n# Sonar 🚢📡\n')
   assert.deepEqual(lines.map((line) => line.split(' ')[0]), ['emojis', 'renamed', 'done'])
+})
+
+test('takes when an idea was done from its history, or else from when its file was moved, and changes no file', async () => {
+  assert.deepEqual(await readDoneIdeas(checkout), [])
+  await mkdir(folder('done'))
+  const at = '2026-12-20T10:00:00-05:00'
+  const files = {
+    // The last one counts, and a note is only a note.
+    'logged.md': `---\nhistory:\n  - { at: 2026-12-01T10:00:00-05:00, event: done }\n  - { at: ${at}, event: done }\n  - { at: 2026-12-21T10:00:00-05:00, event: building, note: "- { at: 2026-12-22T10:00:00-05:00, event: done }" }\n---\n# Logged\n`,
+    'older-idea-with-a-very-long-file-name.md': '# Older\n',
+    'broken.md': '---\nhistory:\n  - { at: yesterday, event: done }\n---\n# Broken\n'
+  }
+  for (const [file, content] of Object.entries(files)) await writeFile(folder('done', file), content)
+  await utimes(folder('done', 'older-idea-with-a-very-long-file-name.md'), 1, 1)
+  const before = await Promise.all(Object.keys(files).map((file) => stat(folder('done', file))))
+
+  const done = await readDoneIdeas(checkout)
+  const doneAt = (file: string) => done.find((idea) => idea.file === file)?.doneAt
+  assert.equal(doneAt('logged.md'), Date.parse(at))
+  assert.equal(doneAt('older-idea-with-a-very-long-file-name.md'), before[1]!.ctimeMs)
+  assert.equal(doneAt('broken.md'), before[2]!.ctimeMs)
+  assert.equal(done.at(-1)?.file, 'logged.md')
+
+  const after = await Promise.all(Object.keys(files).map((file) => stat(folder('done', file))))
+  assert.deepEqual(after.map(({ ctimeMs }) => ctimeMs), before.map(({ ctimeMs }) => ctimeMs))
+  assert.deepEqual((await readdir(folder('done'))).sort(), Object.keys(files).sort())
+})
+
+test('reads back when it finished an idea itself', async () => {
+  await writeFile(folder('sonar.md'), '# Sonar\n')
+  await finishIdea(checkout, 'sonar.md')
+  const [idea] = await readDoneIdeas(checkout)
+  assert.equal(idea?.doneAt, Date.parse((await readHistory(folder('done/sonar.md'))).history.at(-1)!.at))
+  assert.ok(Date.now() - idea!.doneAt < 60_000)
 })
