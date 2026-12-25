@@ -2,6 +2,7 @@
 history:
   - { at: 2026-12-25T09:44:00-05:00, event: captured, via: "Lo-Edea (agent)" }
   - { at: 2026-12-25T10:06:20-05:00, event: ready, note: "Each event is logged in front matter; typecheck, 111 tests and check pass" }
+  - { at: 2026-12-25T10:53:12-05:00, event: done }
 ---
 # keep an idea's history in front matter 📜🗂️
 
