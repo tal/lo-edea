@@ -131,9 +131,10 @@ test('the panel lists, adds, finishes and archives in the main checkout', async 
   assert.deepEqual((await readdir(ideaIn(project))).sort(), ['archive', 'done'])
   assert.deepEqual(await readdir(ideaIn(project, 'archive')), ['radar.md'])
   // What only the worktree has is no idea to act on. Delete is tried here alone, as it would use the real Trash.
-  for (const name of ['ideas.archive', 'ideas.finish', 'ideas.delete', 'ideas.send'] as const) {
+  for (const name of ['ideas.archive', 'ideas.finish', 'ideas.delete'] as const) {
     await assert.rejects(running.request(name, { workspaceId: 'feature', file: 'stale.md' }))
   }
+  await assert.rejects(running.request('ideas.send', { workspaceId: 'feature', file: 'stale.md', style: 'std' }))
   await assertUntouched()
   assert.deepEqual(running.refusals, [])
 })
@@ -177,9 +178,8 @@ test('opening an idea goes to the main workspace, and says so when Orca does not
 
 test('an agent starts in the worktree, is told the full path, and its idea is being built in every workspace', async () => {
   const running = await start()
-  for (const name of ['ideas.send', 'ideas.refine'] as const) {
-    await running.request(name, { workspaceId: 'feature', file: 'sonar.md' })
-  }
+  await running.request('ideas.send', { workspaceId: 'feature', file: 'sonar.md', style: 'std' })
+  await running.request('ideas.refine', { workspaceId: 'feature', file: 'sonar.md' })
   const launches = running.host.callsOf('agent.launch') as { workspaceId: string; prompt: string }[]
   for (const { workspaceId, prompt } of launches) {
     assert.equal(workspaceId, 'feature')
@@ -191,7 +191,7 @@ test('an agent starts in the worktree, is told the full path, and its idea is be
   assert.deepEqual([...(await readStates(project, 0))], [['sonar.md', 'building']])
   assert.deepEqual(eventsOf((await readHistory(ideaIn(project, 'sonar.md'))).history), [{ event: 'send' }, { event: 'refine' }])
 
-  await running.request('ideas.send', { workspaceId: 'main', file: 'sonar.md' })
+  await running.request('ideas.send', { workspaceId: 'main', file: 'sonar.md', style: 'std' })
   const { prompt } = running.host.callsOf('agent.launch')[2] as { prompt: string }
   assert.match(prompt, /^Build the idea in `docs\/ideas\/sonar\.md`\. First,/)
   await assertUntouched()

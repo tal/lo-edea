@@ -14,6 +14,11 @@
   --warning: #ca8a04;
   --on-warning: #171717;
   --warning-text: color-mix(in srgb, var(--warning) 70%, #000);
+  /* The ways to build an idea: Claude's own orange, and cool colors that stay away from those of the states. */
+  --std: #d97757;
+  --dynamic-small: #2f8087;
+  --dynamic-medium: #4671b5;
+  --dynamic-large: #8059b5;
   --radius: calc(var(--orca-radius, 0.625rem) - 2px);
   color-scheme: light;
 }
@@ -22,6 +27,9 @@
   --on-success: #052e16;
   --warning: #eab308;
   --warning-text: var(--warning);
+  --dynamic-small: #7cc4c6;
+  --dynamic-medium: #8db1ec;
+  --dynamic-large: #bb9fec;
   color-scheme: dark;
 }
 
@@ -443,6 +451,40 @@ button.row:hover {
 }
 .menu:focus {
   outline: none;
+}
+.menu[data-kind='send'] {
+  flex-direction: row;
+  gap: 28px;
+  /* Not less wide near the right edge, where it is moved to the left instead. */
+  width: max-content;
+}
+.dynamic {
+  display: flex;
+  gap: 4px;
+}
+.menu[data-kind='send'] .button {
+  width: 32px;
+  height: 32px;
+}
+.menu[data-kind='send'] .icon {
+  width: 18px;
+  height: 18px;
+}
+.menu .button[data-style='std'] {
+  --style: #fff;
+  background: var(--std);
+}
+.menu [data-style='dynamic-small'] {
+  --style: var(--dynamic-small);
+}
+.menu [data-style='dynamic-medium'] {
+  --style: var(--dynamic-medium);
+}
+.menu [data-style='dynamic-large'] {
+  --style: var(--dynamic-large);
+}
+.menu [data-style] .icon {
+  color: var(--style);
 }
 .item {
   display: flex;

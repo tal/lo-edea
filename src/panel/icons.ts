@@ -1,6 +1,9 @@
 // The Lucide icons Orca's own components use, which an HTML page does not get from Orca.
 // Lucide is under the ISC license, https://lucide.dev/license
+// The `dynamic-` ones are Lo-Edea's own, in the same style: one agent that hands out work, to more the larger it is.
 import { h, type VNode } from './dom.ts'
+
+const dot = (x: number, y: number, radius: number): string => `M${x - radius} ${y}a${radius} ${radius} 0 1 0 ${2 * radius} 0a${radius} ${radius} 0 1 0 ${-2 * radius} 0`
 
 const SHAPES = {
   add: ['M5 12h14', 'M12 5v14'],
@@ -13,6 +16,14 @@ const SHAPES = {
     'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2'
   ],
   delete: ['M10 11v6', 'M14 11v6', 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6', 'M3 6h18', 'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2'],
+  'dynamic-small': [dot(12, 5, 2), 'M12 7v5', 'M6 17v-2a3 3 0 0 1 3-3h6a3 3 0 0 1 3 3v2', dot(6, 19, 2), dot(18, 19, 2)],
+  'dynamic-medium': [dot(12, 5, 2), 'M12 7v10', 'M4 17v-2a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v2', ...[4, 12, 20].map((x) => dot(x, 19, 2))],
+  'dynamic-large': [
+    dot(12, 3, 1.5),
+    'M12 4.5v6',
+    'M4 10.5V9.5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v1',
+    ...[4, 12, 20].flatMap((x) => [dot(x, 12, 1.5), `M${x} 13.5v6`, dot(x, 21, 1.5)])
+  ],
   edit: [
     'M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z',
     'm15 5 4 4'

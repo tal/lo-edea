@@ -77,6 +77,13 @@ export const scenes: Record<string, Scene> = {
     }
   },
   menu: { view: ready(mixed), act: (hands) => hands.rightPress(hands.row(2)) },
+  'send-menu': {
+    view: ready(mixed),
+    act(hands) {
+      hands.pressRow(0)
+      hands.press('Send to agent')
+    }
+  },
   html: { view: ready([listed('normal', '<b>x<b>.md', '', '<img src=x onerror="document.title=1"> & <script>1</script>', '<b>bold</b> &amp;')]) },
   failed: { view: 'fails' },
   'missing-folder': { view: { status: 'missing-folder', workspaceId: WORKSPACE, workspace: 'boat' } },

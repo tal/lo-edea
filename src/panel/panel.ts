@@ -1,9 +1,9 @@
 // The panel itself: asks the worker, keeps the state and does what the user presses. No build step:
 // Orca strips the types when the page loads this.
 import type { OrcaFrameApi } from 'orca/frame'
-import type { IdeasView } from '../protocol.ts'
+import type { BuildStyle, IdeasView } from '../protocol.ts'
 import { draw } from './dom.ts'
-import { filterOf, findRow, followKey, listsOf, parseDays, withFilter, type Row, type State } from './state.ts'
+import { filterOf, findRow, followKey, listsOf, parseDays, withFilter, type Menu, type Row, type State } from './state.ts'
 import { load, loadScreen, save, saveScreen, type Focused, type Store } from './storage.ts'
 import { focusName, panelView, type Act, type Actions } from './views.ts'
 
@@ -174,16 +174,22 @@ export function startPanel(root: HTMLElement, orca: PanelOrca, store: Store): ()
     }
   }
 
-  async function act(action: Act, { workspaceId, key, idea }: Row): Promise<void> {
+  const act = (action: Act, row: Row): Promise<void> =>
+    doWith(row, action, () => plugin.request(`ideas.${action}`, { workspaceId: row.workspaceId, file: row.idea.file }))
+  const send = (row: Row, style: BuildStyle): Promise<void> =>
+    doWith(row, 'send', () => plugin.request('ideas.send', { workspaceId: row.workspaceId, file: row.idea.file, style }))
+
+  /** `what` is for the message when it fails. */
+  async function doWith({ key, idea }: Row, what: Act | 'send', ask: () => Promise<unknown>): Promise<void> {
     if (state.acting.includes(key)) return
     change({ acting: [...state.acting, key] })
     try {
-      await plugin.request(`ideas.${action}`, { workspaceId, file: idea.file })
+      await ask()
       // From the menu, another idea may be the expanded one.
       change({ problem: null, ...(state.expanded?.key === key ? { expanded: null } : {}) })
       await refresh()
     } catch (error) {
-      report(`Could not ${action} ${idea.file}: ${messageOf(error)}`)
+      report(`Could not ${what} ${idea.file}: ${messageOf(error)}`)
     } finally {
       change({ acting: state.acting.filter((one) => one !== key) })
     }
@@ -276,6 +282,7 @@ export function startPanel(root: HTMLElement, orca: PanelOrca, store: Store): ()
     open: (row) => void open(row),
     copyPath: (row) => void copyPath(row),
     act: (action, row) => void act(action, row),
+    send: (row, style) => void send(row, style),
     askDelete(row) {
       change({ expanded: { key: row.key, step: 'confirm-delete' } })
       focus(focusName.cancel)
@@ -286,19 +293,26 @@ export function startPanel(root: HTMLElement, orca: PanelOrca, store: Store): ()
     },
     openMenu(row, event) {
       event.preventDefault()
-      change({ menu: { key: row.key, x: event.clientX, y: event.clientY } })
-      placeMenu(event.clientX, event.clientY)
+      showMenu({ kind: 'idea', key: row.key, x: event.clientX, y: event.clientY })
+    },
+    chooseStyle(row, event) {
+      // From the right-click menu it takes that menu's place.
+      if (state.menu) return showMenu({ kind: 'send', from: 'idea-menu', key: row.key, x: state.menu.x, y: state.menu.y })
+      const { left, bottom } = (event.currentTarget as HTMLElement).getBoundingClientRect()
+      showMenu({ kind: 'send', from: 'button', key: row.key, x: left, y: bottom + 4 })
     },
     leaveMenu(pick) {
-      const key = state.menu?.key
+      const { menu } = state
       change({ menu: null })
-      if (key !== undefined) focus(focusName.row(key))
+      if (menu) focus(menu.kind === 'send' && menu.from === 'button' ? focusName.send : focusName.row(menu.key))
       pick?.()
     }
   }
 
-  /** At the mouse, but never outside the panel. */
-  function placeMenu(x: number, y: number): void {
+  /** Where it says, but never outside the panel. */
+  function showMenu(shown: Menu): void {
+    change({ menu: shown })
+    const { x, y } = shown
     const menu = root.querySelector<HTMLElement>('.menu')
     if (!menu) return
     const { clientWidth, clientHeight } = page.documentElement

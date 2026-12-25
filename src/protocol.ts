@@ -21,6 +21,12 @@ export const slugOf = (file: string): string => file.replace(/\.md$/i, '')
  */
 export type IdeaState = 'normal' | 'building' | 'ready'
 
+/**
+ * How the agent that an idea is sent to builds it. `std`: as it sees fit. The others: with one of Claude Code's dynamic
+ * workflows, of that size.
+ */
+export type BuildStyle = 'std' | 'dynamic-small' | 'dynamic-medium' | 'dynamic-large'
+
 /** While `naming` is running the file is about to get another name or its emojis, so nothing may use it. */
 export type ListedIdea = Idea & { naming: 'idle' | 'running'; state: IdeaState }
 
@@ -68,7 +74,7 @@ declare module 'orca' {
     /** Moves one idea to the macOS Trash. */
     'ideas.delete': { input: { workspaceId: string; file: string }; output: { status: 'deleted' } }
     /** Starts a new Claude in the workspace, with one idea to plan, and shows its terminal. */
-    'ideas.send': { input: { workspaceId: string; file: string }; output: { status: 'sent' } }
+    'ideas.send': { input: { workspaceId: string; file: string; style: BuildStyle }; output: { status: 'sent' } }
     /** Starts a new Claude that asks what the idea means and rewrites its file, and shows its terminal. */
     'ideas.refine': { input: { workspaceId: string; file: string }; output: { status: 'sent' } }
     /** Shows the terminal of the agent that is building an idea. Fails when that does not work, saying why. */

@@ -1,4 +1,4 @@
-// Takes a picture of the panel in each of src/panel/scenes.ts, light, dark and narrow, in a hidden Chrome that is served
+// Takes a picture of the panel in each of src/panel/scenes.ts, light, dark, wide and narrow, in a hidden Chrome that is served
 // the page the way Orca does. `orca plugin shot` only shows the panel as it is now: it cannot press anything in HTML.
 //   bun run shots              all scenes, to .orca/shots/scenes/
 //   bun run shots menu done    only these
@@ -34,6 +34,7 @@ type Theme = keyof typeof THEMES
 const LOOKS: { name: string; theme: Theme; width: number }[] = [
   { name: 'light', theme: 'light', width: 320 },
   { name: 'dark', theme: 'dark', width: 320 },
+  { name: 'wide', theme: 'dark', width: 440 },
   { name: 'narrow', theme: 'dark', width: 200 }
 ]
 
@@ -143,7 +144,7 @@ try {
       await chrome.visit(`http://127.0.0.1:${port}/panel/index.html?scene=${scene}&theme=${theme}`)
       await chrome.run(`${PAINTED}.then(() => act()).then(() => ${PAINTED})`)
       // A real resize closes the menu, so that one keeps the height it has.
-      if (scene !== 'menu') {
+      if (!scene.endsWith('menu')) {
         const height = Math.min(MAX_HEIGHT, await chrome.run('document.body.scrollHeight'))
         await chrome.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: false })
       }

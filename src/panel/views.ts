@@ -1,5 +1,5 @@
 // What the panel looks like for a given state. Nothing in here changes anything; that is up to `Actions`.
-import type { IdeaState } from '../protocol.ts'
+import type { BuildStyle, IdeaState } from '../protocol.ts'
 import { h, type Child, type VNode } from './dom.ts'
 import { icon, type IconName } from './icons.ts'
 import {
@@ -22,7 +22,7 @@ import {
   type State
 } from './state.ts'
 
-export type Act = 'refine' | 'send' | 'finish' | 'archive' | 'delete'
+export type Act = 'refine' | 'finish' | 'archive' | 'delete'
 export type Actions = {
   refresh(): void
   setDraft(text: string): void
@@ -35,10 +35,13 @@ export type Actions = {
   open(row: Row): void
   copyPath(row: Row): void
   act(action: Act, row: Row): void
+  send(row: Row, style: BuildStyle): void
   /** Shows the question in the idea itself. */
   askDelete(row: Row): void
   keep(row: Row): void
   openMenu(row: Row, event: MouseEvent): void
+  /** Opens the menu with the ways to build an idea, at the pressed button or in place of the right-click menu. */
+  chooseStyle(row: Row, event: MouseEvent): void
   /** Closes the menu, then does what was picked, if anything. */
   leaveMenu(pick?: () => void): void
 }
@@ -46,7 +49,7 @@ export type Actions = {
 export type Scene = { state: State; actions: Actions; now: number; locale: string }
 
 /** Names an element that `panel.ts` may give the focus. Other buttons go by what they say. */
-export const focusName = { row: (key: string) => `row ${key}`, delete: 'delete', cancel: 'cancel', newIdea: 'new idea', days: 'days' } as const
+export const focusName = { row: (key: string) => `row ${key}`, delete: 'delete', cancel: 'cancel', send: 'send', newIdea: 'new idea', days: 'days' } as const
 
 const LOOKS: Record<IdeaState, { icon: IconName; says?: string }> = {
   normal: { icon: 'lightbulb' },
@@ -61,15 +64,15 @@ const LOOKS: Record<IdeaState, { icon: IconName; says?: string }> = {
 type Off = 'disabled' | 'busy' | null
 const offProps = (off: Off = null) => ({ disabled: off === 'disabled' ? '' : null, 'aria-disabled': off === 'busy' ? 'true' : null })
 
-type ButtonLook = { icon?: IconName; look?: 'outline' | 'solid'; tone?: 'danger'; title?: string; off?: Off; focus?: string }
-const button = (text: string, onPress: () => void, { icon: name, look = 'outline', tone, title, off, focus }: ButtonLook = {}): VNode =>
+type ButtonLook = { icon?: IconName; look?: 'outline' | 'solid'; tone?: 'danger'; title?: string; off?: Off; focus?: string; opens?: 'menu' }
+const button = (text: string, onPress: (event: MouseEvent) => void, { icon: name, look = 'outline', tone, title, off, focus, opens }: ButtonLook = {}): VNode =>
   h(
     'button',
-    { type: 'button', class: `button ${look}`, 'data-tone': tone, 'data-focus': focus ?? text, title, ...offProps(off), on: { click: onPress } },
+    { type: 'button', class: `button ${look}`, 'data-tone': tone, 'data-focus': focus ?? text, title, 'aria-haspopup': opens, ...offProps(off), on: { click: onPress } },
     name ? icon(name) : null,
     text
   )
-const iconButton = (name: IconName, label: string, onPress: () => void, { look, tone, off, focus }: Omit<ButtonLook, 'icon' | 'title'> = {}): VNode =>
+const iconButton = (name: IconName, label: string, onPress: () => void, { look, tone, off, focus }: Omit<ButtonLook, 'icon' | 'title' | 'opens'> = {}): VNode =>
   h(
     'button',
     {
@@ -85,11 +88,19 @@ const iconButton = (name: IconName, label: string, onPress: () => void, { look, 
     icon(name)
   )
 
+const ARROWS = {
+  across: { ArrowLeft: -1, ArrowRight: 1 },
+  down: { ArrowUp: -1, ArrowDown: 1 },
+  /** For buttons beside each other that go below each other when there is no room. */
+  both: { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 }
+} as const
+
 /** Moves the focus with the arrow keys, Home and End through the buttons of `event`'s element. */
-function arrowKeys(event: KeyboardEvent, back: 'ArrowLeft' | 'ArrowUp', forward: 'ArrowRight' | 'ArrowDown'): void {
+function arrowKeys(event: KeyboardEvent, direction: keyof typeof ARROWS): void {
   const buttons = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('button:not([disabled], [aria-disabled])')]
   const at = buttons.indexOf(event.target as HTMLButtonElement)
-  const to = { [back]: at - 1, [forward]: at + 1, Home: 0, End: buttons.length - 1 }[event.key]
+  const step = (ARROWS[direction] as Record<string, number>)[event.key]
+  const to = step === undefined ? { Home: 0, End: buttons.length - 1 }[event.key] : at + step
   if (to === undefined || buttons.length === 0) return
   event.preventDefault()
   buttons[(to + buttons.length) % buttons.length]!.focus()
@@ -125,7 +136,7 @@ function filterButtons({ state, actions }: Scene, workspaceId: string): VNode {
   const { shown } = filterOf(state, workspaceId)
   return h(
     'div',
-    { class: 'filters', role: 'toolbar', 'aria-label': 'Show', on: { keydown: (event) => arrowKeys(event, 'ArrowLeft', 'ArrowRight') } },
+    { class: 'filters', role: 'toolbar', 'aria-label': 'Show', on: { keydown: (event) => arrowKeys(event, 'across') } },
     ...KINDS.map((kind) => {
       const now = shown.includes(kind) ? 'on' : 'off'
       return h(
@@ -226,10 +237,12 @@ function ideaButtons({ state, actions }: Scene, row: Row): VNode {
         title: 'Start a new Claude that searches the code and asks what you meant',
         off
       }),
-      button('Send to agent', () => actions.act('send', row), {
+      button('Send to agent', (event) => actions.chooseStyle(row, event), {
         icon: 'agent',
         title: 'Start a new Claude that plans this idea with you, then builds it',
-        off
+        off,
+        focus: focusName.send,
+        opens: 'menu'
       })
     ),
     h(
@@ -308,13 +321,70 @@ function ideaRow(scene: Scene, row: Row): VNode {
   )
 }
 
-/** The same things to do as the buttons in an idea, without expanding it, and copying its path. */
+const STYLES: { style: BuildStyle; icon: IconName; text: string; title: string }[] = [
+  { style: 'std', icon: 'agent', text: 'Std', title: 'Claude builds it as it sees fit' },
+  { style: 'dynamic-small', icon: 'dynamic-small', text: 'Dynamic small', title: 'Claude builds it with a workflow of fewer than 5 agents' },
+  { style: 'dynamic-medium', icon: 'dynamic-medium', text: 'Dynamic medium', title: 'Claude builds it with a workflow of fewer than 10 agents' },
+  { style: 'dynamic-large', icon: 'dynamic-large', text: 'Dynamic large', title: 'Claude builds it with a workflow of fewer than 50 agents' }
+]
+
 function menu(scene: Scene): VNode | null {
   const { state, actions } = scene
   const row = state.menu ? findRow(state, state.menu.key) : undefined
-  if (!row) return null
+  if (!state.menu || !row) return null
+  const { kind } = state.menu
+  return h(
+    'div',
+    {
+      // Another menu is another element, so nothing of the one before it, such as its place, is left.
+      key: `menu ${kind}`,
+      class: 'menu',
+      'data-kind': kind,
+      role: 'menu',
+      tabindex: '-1',
+      'aria-label': kind === 'send' ? `Send to agent: ${titleOf(row.idea)}` : titleOf(row.idea),
+      on: {
+        contextmenu: (event) => event.preventDefault(),
+        keydown: (event) => {
+          if (event.key === 'Escape' || event.key === 'Tab') {
+            event.preventDefault()
+            actions.leaveMenu()
+          } else arrowKeys(event, kind === 'send' ? 'both' : 'down')
+        }
+      }
+    },
+    ...(kind === 'send' ? styleItems(scene, row) : ideaItems(scene, row))
+  )
+}
+
+/** Std on the left, and the dynamic ones together on the right. */
+function styleItems({ state, actions }: Scene, row: Row): Child[] {
   const off = offWhile(state, row)
-  const item = (name: IconName, text: string, onPick: () => void, more: { off?: Off; tone?: 'danger' } = { off }): VNode =>
+  const [std, ...dynamic] = STYLES.map(({ style, icon: name, text, title }) =>
+    h(
+      'button',
+      {
+        type: 'button',
+        class: `button square ${style === 'std' ? 'solid' : 'outline'}`,
+        'data-style': style,
+        role: 'menuitem',
+        tabindex: '-1',
+        'aria-label': text,
+        title: `${text}: ${title}`,
+        ...offProps(off),
+        on: { click: () => actions.leaveMenu(() => actions.send(row, style)) }
+      },
+      icon(name)
+    )
+  )
+  return [std!, h('div', { class: 'dynamic', role: 'group', 'aria-label': 'With a dynamic workflow' }, ...dynamic)]
+}
+
+/** The same things to do as the buttons in an idea, without expanding it, and copying its path. */
+function ideaItems({ state, actions }: Scene, row: Row): Child[] {
+  const off = offWhile(state, row)
+  type More = { off?: Off; tone?: 'danger'; opens?: 'menu' }
+  const item = (name: IconName, text: string, onPress: (event: MouseEvent) => void, more: More = { off }): VNode =>
     h(
       'button',
       {
@@ -323,43 +393,29 @@ function menu(scene: Scene): VNode | null {
         role: 'menuitem',
         tabindex: '-1',
         'data-tone': more.tone,
+        'aria-haspopup': more.opens,
         ...offProps(more.off),
-        on: { click: () => actions.leaveMenu(onPick) }
+        on: { click: onPress }
       },
       icon(name),
       text
     )
-  const act = (action: Act) => () => actions.act(action, row)
-  return h(
-    'div',
-    {
-      class: 'menu',
-      role: 'menu',
-      tabindex: '-1',
-      'aria-label': titleOf(row.idea),
-      on: {
-        contextmenu: (event) => event.preventDefault(),
-        keydown: (event) => {
-          if (event.key === 'Escape' || event.key === 'Tab') {
-            event.preventDefault()
-            actions.leaveMenu()
-          } else arrowKeys(event, 'ArrowUp', 'ArrowDown')
-        }
-      }
-    },
+  const leaving = (pick: () => void) => () => actions.leaveMenu(pick)
+  const act = (action: Act) => leaving(() => actions.act(action, row))
+  return [
     row.folder === 'active' && row.idea.state === 'ready' ? item('check', 'Done', act('finish')) : null,
-    item('edit', 'Edit', () => actions.open(row), { off: offWhileNaming(row) }),
-    item('copy', 'Copy path', () => actions.copyPath(row), { off: offWhileNaming(row) }),
+    item('edit', 'Edit', leaving(() => actions.open(row)), { off: offWhileNaming(row) }),
+    item('copy', 'Copy path', leaving(() => actions.copyPath(row)), { off: offWhileNaming(row) }),
     ...(row.folder === 'active'
       ? [
           item('search', 'Refine', act('refine')),
-          item('agent', 'Send to agent', act('send')),
+          item('agent', 'Send to agent', (event) => actions.chooseStyle(row, event), { off, opens: 'menu' }),
           h('div', { class: 'separator', role: 'separator' }),
           item('package', 'Archive', act('archive')),
-          item('delete', 'Delete…', () => actions.askDelete(row), { off, tone: 'danger' })
+          item('delete', 'Delete…', leaving(() => actions.askDelete(row)), { off, tone: 'danger' })
         ]
       : [])
-  )
+  ]
 }
 
 const emptyState = (name: IconName, title: string, description?: string): VNode =>

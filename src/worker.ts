@@ -9,7 +9,7 @@ import { archiveIdea, DONE_FOLDER, finishIdea, IDEAS_FOLDER, logIdea, logStopped
 import { mainCheckout } from './main-checkout.ts'
 import { MODELS } from './models.ts'
 import { runProgram } from './programs.ts'
-import { slugOf, type IdeasView } from './protocol.ts'
+import { slugOf, type BuildStyle, type IdeasView } from './protocol.ts'
 import { dropGoneAgents, findAgent, orcaStartedAt, readStates, startBuilding, watchStates } from './states.ts'
 import { watchIdeas } from './watcher.ts'
 
@@ -136,14 +136,26 @@ const whereIdeasAre = (folder: string): string =>
     ? ''
     : "That file is in the project's main checkout, where all its worktrees keep their ideas. The code to work on is in the worktree you started in. "
 
+/** What Claude Code itself means by these sizes (code.claude.com/docs/en/workflows, "Set a size guideline"). */
+const WORKFLOW_AGENTS: Record<Exclude<BuildStyle, 'std'>, number> = { 'dynamic-small': 5, 'dynamic-medium': 10, 'dynamic-large': 50 }
+
+/** Claude Code starts a workflow only for a user who asks for one, and lets a prompt overrule the size in its settings. */
+const buildWith = (style: BuildStyle): string =>
+  style === 'std'
+    ? ''
+    : 'For the building, not the planning, use a workflow: run it with your Workflow tool, ' +
+      `with fewer than ${WORKFLOW_AGENTS[style]} agents in total, whatever size your settings suggest. ` +
+      'Say in the plan how you will split the work between them. If you do not have that tool, tell me so in the plan and build it without. '
+
 // Both prompts ask for a check the agent can run itself: it is the most cited way to get better work
 // out of Claude Code (code.claude.com/docs/en/best-practices, "Give Claude a check to run").
-const planPrompt = (file: string, folder: string): string =>
+const planPrompt = (file: string, folder: string, style: BuildStyle): string =>
   `Build the idea in \`${folder}/${file}\`. ${whereIdeasAre(folder)}${markFirst(file)}` +
   'Then plan it with me before you build it: read it, look at how it would fit this project, ' +
   'ask me about anything unclear, then propose a plan. ' +
   'In the plan, say how you will check that it works, with something you can run yourself that clearly passes or fails, ' +
   'such as a test, a command or a screenshot. ' +
+  buildWith(style) +
   'End the plan by asking me whether to build it, and do not change any files until I agree. ' +
   'Once I agree, mark it `building` again with the plan in one line as the note. ' +
   'Then build all of it without asking again, run that check, fix what fails and run it again until it passes, then show me its output. ' +
@@ -277,7 +289,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('ideas.send', (idea) =>
     withIdea(idea, async (checkout, { folder }) => {
-      await send(orca, { ...idea, checkout, prompt: planPrompt(idea.file, folder), tab: `build: ${slugOf(idea.file)}`, event: 'send' })
+      await send(orca, { ...idea, checkout, prompt: planPrompt(idea.file, folder, idea.style), tab: `build: ${slugOf(idea.file)}`, event: 'send' })
       return { status: 'sent' as const }
     })
   )

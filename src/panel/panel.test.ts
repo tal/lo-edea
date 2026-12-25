@@ -231,9 +231,9 @@ function twoIdeas(): Requests {
   }
 }
 
-test('refines, sends, archives and deletes the expanded idea, asking before it deletes', async () => {
+test('refines, archives and deletes the expanded idea, asking before it deletes', async () => {
   await open(twoIdeas())
-  for (const [name, button] of [['ideas.refine', 'Refine'], ['ideas.send', 'Send to agent'], ['ideas.archive', 'Archive']] as const) {
+  for (const [name, button] of [['ideas.refine', 'Refine'], ['ideas.archive', 'Archive']] as const) {
     hands.pressRow(0)
     hands.press(button)
     assert.throws(() => hands.press(button), /is off/)
@@ -790,7 +790,7 @@ test('a second click that lands on another idea does not open that one', async (
 
 test('the right-click menu does what the buttons do, without expanding the idea', async () => {
   await open(twoIdeas())
-  for (const [name, item] of [['ideas.open', 'Edit'], ['ideas.refine', 'Refine'], ['ideas.send', 'Send to agent'], ['ideas.archive', 'Archive']] as const) {
+  for (const [name, item] of [['ideas.open', 'Edit'], ['ideas.refine', 'Refine'], ['ideas.archive', 'Archive']] as const) {
     hands.rightPress(hands.row(0))
     assert.deepEqual(menuItems(), ['Edit', 'Copy path', 'Refine', 'Send to agent', 'Archive', 'Delete…'])
     hands.press(item)
@@ -804,6 +804,57 @@ test('the right-click menu does what the buttons do, without expanding the idea'
   hands.press('Delete')
   await fake.settled()
   assert.deepEqual(titles(), [])
+})
+
+const STYLES = [['Std', 'std'], ['Dynamic small', 'dynamic-small'], ['Dynamic medium', 'dynamic-medium'], ['Dynamic large', 'dynamic-large']] as const
+
+test('Send to agent asks how to build the idea, and sends it only then', async () => {
+  await open(twoIdeas())
+  for (const [text, style] of STYLES) {
+    hands.pressRow(0)
+    hands.press('Send to agent')
+    assert.deepEqual([menuItems(), focused()], [STYLES.map(([one]) => one), 'Std'])
+    const before = fake.callsOf('ideas.send').length
+    hands.press(text)
+    assert.deepEqual(menuItems(), [])
+    assert.throws(() => hands.press('Send to agent'), /is off/)
+    await fake.settled()
+    assert.deepEqual(fake.callsOf('ideas.send').slice(before), [{ workspaceId: 'w1', file: 'radar.md', style }])
+    assert.deepEqual(ideaButtons(), [])
+  }
+})
+
+test('Send to agent in the right-click menu puts the ways to build in its place', async () => {
+  await open(twoIdeas())
+  hands.rightPress(hands.row(1))
+  const { left, top } = root.querySelector<HTMLElement>('.menu')!.style
+  hands.press('Send to agent')
+  assert.deepEqual([menuItems(), focused(), ideaButtons()], [STYLES.map(([one]) => one), 'Std', []])
+  const { style } = root.querySelector<HTMLElement>('.menu')!
+  assert.deepEqual([style.left, style.top], [left, top])
+  hands.press('Dynamic large')
+  await fake.settled()
+  assert.deepEqual(fake.callsOf('ideas.send'), [{ workspaceId: 'w1', file: 'sonar.md', style: 'dynamic-large' }])
+})
+
+test('the ways to build work by keyboard, and Escape sends nothing and goes back to where they were opened', async () => {
+  await open(twoIdeas())
+  hands.pressRow(0)
+  hands.press('Send to agent')
+  const visited = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'ArrowLeft', 'Home', 'End'].map((key) => {
+    hands.key(key)
+    return focused()
+  })
+  assert.deepEqual(visited, ['Dynamic small', 'Dynamic medium', 'Dynamic small', 'Std', 'Dynamic large', 'Std', 'Dynamic large'])
+  hands.key('Escape')
+  assert.deepEqual([menuItems(), focused()], [[], 'Send to agent'])
+
+  hands.pressRow(0)
+  hands.rightPress(hands.row(1))
+  hands.press('Send to agent')
+  hands.key('Escape')
+  assert.deepEqual([menuItems(), root.ownerDocument.activeElement === hands.row(1)], [[], true])
+  assert.deepEqual(fake.callsOf('ideas.send'), [])
 })
 
 test('Copy path in the menu asks for the file in its own folder, and says so when that fails', async () => {
@@ -999,7 +1050,7 @@ test('draws every scene of `bun run shots`', async () => {
   const drawnBy: Record<string, string> = {
     loading: '.loading', empty: '.empty', failed: '[role=alert]', 'missing-folder': '.empty', remote: '.empty', 'no-workspace': '.empty',
     'nothing-shown': '[aria-invalid]', 'filters-off': '.empty', adding: '[role=progressbar]', naming: '[role=progressbar]',
-    'delete-question': '.question', menu: '.menu', done: 'time', expanded: '.actions', building: '.actions', ready: '.actions'
+    'delete-question': '.question', menu: '.menu', 'send-menu': '.menu', done: 'time', expanded: '.actions', building: '.actions', ready: '.actions'
   }
   for (const [name, scene] of Object.entries(scenes)) {
     const { requests, saved: before } = propsOf(scene)

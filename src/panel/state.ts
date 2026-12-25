@@ -9,6 +9,11 @@ export type Kind = IdeaState | 'done'
 /** `days` is how long ago a done idea may have been finished. */
 export type Filter = { shown: Kind[]; days: number }
 
+/**
+ * `idea`: the right-click menu. `send`: how to build the idea, opened by `from`, which gets the focus back.
+ */
+export type Menu = { key: string; x: number; y: number } & ({ kind: 'idea' } | { kind: 'send'; from: 'button' | 'idea-menu' })
+
 export type State = {
   view: IdeasView | { status: 'loading' }
   /** `until` a refresh that works, or until the user presses an idea or Refresh: a refresh can follow at once, unasked. */
@@ -25,8 +30,8 @@ export type State = {
   filters: Record<string, Filter>
   /** What the days field holds, which need not be a number; null when that is the filter's own `days`. */
   typedDays: { workspaceId: string; text: string } | null
-  /** The right-click menu: of which idea, and where. */
-  menu: { key: string; x: number; y: number } | null
+  /** The open menu: which one, of which idea, and where. */
+  menu: Menu | null
 }
 
 /** Any idea with a file, and which folder that is in. */
