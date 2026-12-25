@@ -16,7 +16,7 @@
         "id": "ideas",
         "title": "Ideas",
         "icon": {
-          "path": "M2 16 C5 7 16 -2 16 7 C16 17 5 26 6 15 C7 5 21 5 20 14 C19 22 11 19 11 13 M19 17 L22 20",
+          "path": "M2 12 C7 4 20 0 18 8 C16 16 3 24 5 16 C7 8 13 6 18 13 C24 22 10 23 11 13 M18 13 L22 11",
           "mode": "stroke"
         },
         "entry": "src/panel/index.html"
