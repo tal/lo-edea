@@ -59,6 +59,8 @@ declare module 'orca' {
     'ideas.send': { input: { workspaceId: string; file: string }; output: { status: 'sent' } }
     /** Starts a new Claude that asks what the idea means and rewrites its file, and shows its terminal. */
     'ideas.refine': { input: { workspaceId: string; file: string }; output: { status: 'sent' } }
+    /** Shows the terminal of the agent that is building an idea. Fails when that does not work, saying why. */
+    'ideas.showAgent': { input: { workspaceId: string; file: string }; output: { status: 'shown' } }
     /** Opens one idea in an Orca editor tab. */
     'ideas.open': { input: { workspaceId: string; file: string }; output: { status: 'opened' } }
   }

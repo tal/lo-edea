@@ -35,7 +35,9 @@ import { slugOf, type Idea, type IdeasView, type IdeaState, type ListedIdea } fr
 const REFRESH_MS = 60_000
 
 const view = atom<IdeasView | { status: 'loading' }>({ status: 'loading' })
-const problem = atom<string | null>(null)
+/** `until` a refresh that works, or until the user presses an idea or Refresh: a refresh can follow at once, unasked. */
+const problem = atom<{ text: string; until: 'refresh' | 'press' } | null>(null)
+const report = (text: string, until: 'refresh' | 'press' = 'refresh'): void => set(problem, { text, until })
 /** Keyed, so a half-typed idea survives a reload. */
 const draft = atom('draft', '')
 
@@ -74,10 +76,10 @@ async function askForIdeas(request: number): Promise<void> {
     // A newer request is on its way, maybe for another workspace.
     if (request !== requests) return latest
     set(view, answer)
-    set(problem, null)
+    update(problem, (now) => (now?.until === 'press' ? now : null))
   } catch (error) {
     if (request !== requests) return latest
-    set(problem, messageOf(error))
+    report(messageOf(error))
   }
 }
 
@@ -86,7 +88,7 @@ async function open(workspaceId: string, idea: Idea): Promise<void> {
     await plugin.request('ideas.open', { workspaceId, file: idea.file })
     set(problem, null)
   } catch (error) {
-    set(problem, `Could not open ${idea.file}: ${messageOf(error)}`)
+    report(`Could not open ${idea.file}: ${messageOf(error)}`)
   }
 }
 
@@ -103,7 +105,7 @@ async function add(workspaceId: string): Promise<void> {
   } catch (error) {
     // Back in the field, to try again, before anything typed since.
     update(draft, (typed) => [text, typed].filter(Boolean).join(' '))
-    set(problem, `Could not save the idea: ${messageOf(error)}`)
+    report(`Could not save the idea: ${messageOf(error)}`)
   } finally {
     update(saving, (ideas) => ideas.filter((idea) => idea.id !== id))
   }
@@ -118,19 +120,43 @@ async function act(
   set(acting, 'working')
   try {
     await plugin.request(`ideas.${action}`, { workspaceId, file: idea.file })
+    set(problem, null)
     set(expanded, null)
     await refresh()
   } catch (error) {
-    set(problem, `Could not ${action} ${idea.file}: ${messageOf(error)}`)
+    report(`Could not ${action} ${idea.file}: ${messageOf(error)}`)
   } finally {
     set(acting, 'idle')
+  }
+}
+
+/** Not an atom, as nothing on screen depends on it. */
+let going: 'idle' | 'working' = 'idle'
+
+/** To the pane of the agent that is building this idea, which can be in another workspace. */
+async function goToAgent(workspaceId: string, idea: Idea): Promise<void> {
+  // Of two requests at once, Orca would report the first as failed.
+  if (going === 'working') return
+  going = 'working'
+  try {
+    await plugin.request('ideas.showAgent', { workspaceId, file: idea.file })
+    set(problem, null)
+  } catch (error) {
+    report(`Could not go to the agent working on ${idea.file}: ${messageOf(error)}`, 'press')
+    // The agent may have ended, and then the idea is normal again.
+    await refresh()
+  } finally {
+    going = 'idle'
   }
 }
 
 /** Runs once before the first render; what it pushes to `subscriptions` ends with the panel. */
 export function setup(ctx: PanelContext): () => void {
   ctx.subscriptions.push(
-    on('workspace.changed', () => void refresh()),
+    on('workspace.changed', () => {
+      set(problem, null)
+      void refresh()
+    }),
     plugin.on('ideas.changed', () => void refresh())
   )
   void refresh()
@@ -208,6 +234,18 @@ function IdeaActions({ workspaceId, idea }: IdeaProps) {
         </Button>
       </Box>
       <Box direction="row" gap="xs" shrink={false}>
+        {idea.state === 'building' ? (
+          <IconButton
+            size="sm"
+            variant="outline"
+            icon="collapse"
+            label="Collapse"
+            onPress={() => {
+              set(problem, null)
+              set(expanded, null)
+            }}
+          />
+        ) : null}
         <IconButton
           size="sm"
           variant="outline"
@@ -335,19 +373,27 @@ function StateBar({ ideas, newIdeas }: { ideas: ListedIdea[]; newIdeas: NewIdea[
   )
 }
 
-/** Pressing an idea grows it into a card with its buttons inside; pressing again shrinks it. */
+/**
+ * Pressing an idea grows it into a card with its buttons inside. Pressing again shrinks it, or goes to the agent that
+ * is building it; such an idea has a button to shrink it.
+ */
 function IdeaRow({ workspaceId, idea }: IdeaProps) {
   const key = ideaKey(workspaceId, idea)
   const now = read(expanded)
   const step = now?.key === key ? now.step : 'collapsed'
   const look = LOOKS[idea.state]
+  const press = (): void | Promise<void> => {
+    if (step !== 'collapsed' && idea.state === 'building') return goToAgent(workspaceId, idea)
+    set(problem, null)
+    set(expanded, step === 'collapsed' ? { key, step: 'actions' } : null)
+  }
   const item = (
     <List>
       <ListItem
         icon={look.icon}
         title={`${[idea.emoji, slugOf(idea.file)].filter(Boolean).join(' ')}: ${idea.title}`}
         description={idea.summary}
-        onPress={() => set(expanded, step === 'collapsed' ? { key, step: 'actions' } : null)}
+        onPress={press}
       />
     </List>
   )
@@ -432,14 +478,21 @@ export default function Panel() {
           <Heading>Ideas</Heading>
           {now.status === 'ready' ? <Badge tone="accent">{count}</Badge> : null}
         </Row>
-        <IconButton icon="refresh" label="Refresh" onPress={refresh} />
+        <IconButton
+          icon="refresh"
+          label="Refresh"
+          onPress={() => {
+            set(problem, null)
+            return refresh()
+          }}
+        />
       </Row>
       {now.status === 'ready' || now.status === 'missing-folder' ? (
         <NewIdeaField workspaceId={now.workspaceId} />
       ) : null}
       {error ? (
         <Callout tone="danger" title="Something went wrong">
-          <Text>{error}</Text>
+          <Text>{error.text}</Text>
         </Callout>
       ) : null}
       {error && now.status === 'loading' ? null : <Body />}

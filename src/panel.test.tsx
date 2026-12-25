@@ -417,3 +417,65 @@ test('the bar has a chunk per state, as wide as its share, counts new ideas as n
   assert.deepEqual(chunks(), [['3', 'neutral', '50%'], ['1', 'warning', '17%'], ['2', 'accent', '33%']])
   assert.deepEqual([panel.errors, panel.warnings], [[], []])
 })
+
+test('pressing an expanded idea goes to its agent while it is being built, and shrinks it otherwise', async () => {
+  const answer = ready('dish', 'radar', 'sonar')
+  answer.ideas[1]!.state = 'building'
+  answer.ideas[2]!.state = 'ready'
+  const shown: unknown[] = []
+  const host = mockHost({
+    requests: {
+      'ideas.list': () => answer,
+      'ideas.showAgent': (input) => {
+        shown.push(input)
+        return { status: 'shown' }
+      }
+    }
+  })
+  panel = await mount(panelModule, { host })
+  const press = (index: number) => panel!.press(panel!.findAll({ type: 'ListItem' })[index]!)
+  const open = () => panel!.findAll({ type: 'IconButton', label: 'Archive' }).length
+  for (const index of [0, 2]) {
+    await press(index)
+    assert.equal(open(), 1)
+    assert.equal(panel.find({ label: 'Collapse' }), null)
+    await press(index)
+    assert.equal(open(), 0)
+  }
+
+  await press(1)
+  assert.deepEqual(shown, [])
+  await press(1)
+  await press(1)
+  assert.deepEqual(shown, [{ workspaceId: 'w1', file: 'radar.md' }, { workspaceId: 'w1', file: 'radar.md' }])
+  assert.equal(open(), 1)
+  await panel.press({ type: 'IconButton', label: 'Collapse' })
+  assert.equal(open(), 0)
+  assert.equal(shown.length, 2)
+  assert.deepEqual([panel.errors, panel.warnings, panel.refusals], [[], [], []])
+})
+
+test("when an agent's pane is gone, the panel says so until the next press, and shows the idea as it is now", async () => {
+  let answer = ready('radar')
+  answer.ideas[0]!.state = 'building'
+  const host = mockHost({
+    requests: {
+      'ideas.list': () => answer,
+      'ideas.showAgent': () => {
+        answer = ready('radar')
+        throw hostError('action_failed', 'its pane is gone')
+      }
+    }
+  })
+  panel = await mount(panelModule, { host })
+  await panel.press({ type: 'ListItem' })
+  await panel.press({ type: 'ListItem' })
+  assert.ok(panel.find({ type: 'Text', text: /^Could not go to the agent working on radar\.md: .*its pane is gone/ }))
+  assert.equal(panel.find({ type: 'ListItem' })!.props.icon, 'lightbulb')
+
+  // The worker reports the change of state too, which must not wipe the message.
+  await panel.post('ideas.changed', { workspaceId: 'w1' })
+  assert.ok(panel.find({ type: 'Callout' }))
+  await panel.press({ type: 'ListItem' })
+  assert.equal(panel.find({ type: 'Callout' }), null)
+})

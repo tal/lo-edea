@@ -20,7 +20,10 @@ const START_LIMIT_MS = 60_000
 
 /** An idea without one of these is normal. */
 type Mark = { file: string; state: Exclude<IdeaState, 'normal'> } & (
-  | /** The agent's MCP server, which ends when the agent does. */ { pid: number }
+  | /** The agent's MCP server, which ends when the agent does, and its terminal if Orca gave it one. */ {
+      pid: number
+      terminalId?: string
+    }
   | /** Orca's id for the terminal of an agent that was just started, until its MCP server puts in its `pid`. */ {
       terminalId: string
     }
@@ -36,9 +39,10 @@ function folderOf(checkout: string): string {
 
 const pathOf = (checkout: string, file: string): string => join(folderOf(checkout), `${hash(slugKey(file))}.json`)
 
-export async function setState(checkout: string, file: string, state: IdeaState): Promise<void> {
+/** For an agent's MCP server; `terminalId` is the terminal the agent runs in. */
+export async function setState(checkout: string, file: string, state: IdeaState, terminalId?: string): Promise<void> {
   if (state === 'normal') return rm(pathOf(checkout, file), { force: true })
-  await writeMark(checkout, { file, state, pid: process.pid })
+  await writeMark(checkout, { file, state, pid: process.pid, terminalId })
 }
 
 /** For the worker, right after it started an agent on an idea: planning and interviews count as building too. */
@@ -82,8 +86,8 @@ async function readMarks(checkout: string) {
 export async function claimStarted(checkout: string, terminalId: string | undefined): Promise<void> {
   if (!terminalId) return
   const marks = await readMarks(checkout)
-  const mine = marks.filter((mark) => 'terminalId' in mark && mark.terminalId === terminalId)
-  await Promise.all(mine.map(({ file, state }) => setState(checkout, file, state)))
+  const mine = marks.filter((mark) => !('pid' in mark) && mark.terminalId === terminalId)
+  await Promise.all(mine.map(({ file, state }) => setState(checkout, file, state, terminalId)))
 }
 
 function processOf(pid: number): 'running' | 'gone' {
@@ -95,21 +99,31 @@ function processOf(pid: number): 'running' | 'gone' {
   }
 }
 
-/**
- * The ideas that are not normal, by the `slugKey` of their file name. Leaves out what was reported before `since`,
- * and what is being built by an agent that is gone or never got going.
- */
-export async function readStates(checkout: string, since: number): Promise<Map<string, IdeaState>> {
+/** Leaves out what was reported before `since`, and what is being built by an agent that is gone or never got going. */
+async function readCurrentMarks(checkout: string, since: number) {
   const marks = await readMarks(checkout)
   const agentOf = (mark: (typeof marks)[number]): 'running' | 'gone' => {
     if ('pid' in mark) return processOf(mark.pid)
     return Date.now() - mark.at < START_LIMIT_MS ? 'running' : 'gone'
   }
-  return new Map(
-    marks
-      .filter((mark) => mark.at >= since && (mark.state === 'ready' || agentOf(mark) === 'running'))
-      .map(({ file, state }) => [slugKey(file), state])
-  )
+  return marks.filter((mark) => mark.at >= since && (mark.state === 'ready' || agentOf(mark) === 'running'))
+}
+
+/** The ideas that are not normal, by the `slugKey` of their file name. */
+export async function readStates(checkout: string, since: number): Promise<Map<string, IdeaState>> {
+  const marks = await readCurrentMarks(checkout, since)
+  return new Map(marks.map(({ file, state }) => [slugKey(file), state]))
+}
+
+/** `elsewhere`: it does not run in an Orca terminal, or its MCP server is from before marks kept the terminal. */
+type AgentPlace = { status: 'terminal'; terminalId: string } | { status: 'elsewhere' } | { status: 'gone' }
+
+/** Where the agent is that is building an idea. */
+export async function findAgent(checkout: string, file: string, since: number): Promise<AgentPlace> {
+  const marks = await readCurrentMarks(checkout, since)
+  const mark = marks.find((one) => one.state === 'building' && slugKey(one.file) === slugKey(file))
+  if (!mark) return { status: 'gone' }
+  return mark.terminalId ? { status: 'terminal', terminalId: mark.terminalId } : { status: 'elsewhere' }
 }
 
 /** Takes the `building` marks of these processes away. Gives the files it did that for, each to one caller only. */

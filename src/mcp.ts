@@ -81,6 +81,8 @@ const FINISH_IDEA = {
 
 /** Aborted when the agent stops this server: an idea still waiting for a model is then saved under a plain name. */
 const stopping = new AbortController()
+/** The Orca terminal this agent runs in; none for an agent outside Orca. */
+const terminalId = process.env.ORCA_TERMINAL_HANDLE || undefined
 
 type Request = { id?: string | number | null; method?: string; params?: Record<string, unknown> }
 
@@ -128,7 +130,7 @@ async function callMarkIdea(input: unknown) {
     requireIdeaFile(name)
     const checkout = findCheckout(process.cwd())
     await stat(join(checkout, IDEAS_FOLDER, name))
-    await setState(checkout, name, state)
+    await setState(checkout, name, state, terminalId)
     await logIdea(checkout, name, { event: state, note }, (line) => problems.push(line))
     return say([`Marked ${IDEAS_FOLDER}/${name} as ${state}`, ...problems].join('\n'), 'done')
   } catch (error) {
@@ -196,7 +198,7 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
 
 const logError = (error: unknown): void => console.error(String(error))
 /** The idea this agent was started on, if any. The worker can write that down after this server has started. */
-const claim = (): Promise<void> => claimStarted(findCheckout(process.cwd()), process.env.ORCA_TERMINAL_HANDLE).catch(logError)
+const claim = (): Promise<void> => claimStarted(findCheckout(process.cwd()), terminalId).catch(logError)
 
 for await (const line of lines) {
   if (!line.trim()) continue

@@ -248,7 +248,7 @@ test('what the worker marked for an agent it started stays building until that a
     await startBuilding(checkout, 'radar.md', 't1')
     await startBuilding(checkout, 'other.md', 't2')
     await call({ id: 2, method: 'ping' })
-    assert.deepEqual(await markOf('sonar.md'), { file: 'sonar.md', state: 'building', pid: server.pid })
+    assert.deepEqual(await markOf('sonar.md'), { file: 'sonar.md', state: 'building', pid: server.pid, terminalId: 't1' })
     assert.deepEqual(await markOf('other.md'), { file: 'other.md', state: 'building', terminalId: 't2' })
 
     await call(mark(3, 'sonar.md', 'normal'))

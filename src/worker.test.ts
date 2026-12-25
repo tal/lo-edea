@@ -387,11 +387,11 @@ test('the panel goes by what agents report now, not by the history', async () =>
   assert.deepEqual(await shownStates(await start()), ['one.md normal'])
 })
 
-/** Starts the real MCP server as an agent in terminal `t1` does. */
-function agent() {
+/** Starts the real MCP server as an agent in that terminal does; an empty one is an agent outside Orca. */
+function agent(terminalId = 't1') {
   const server = spawn('node', [fileURLToPath(new URL('./mcp.ts', import.meta.url))], {
     cwd: checkout,
-    env: { ...process.env, ORCA_TERMINAL_HANDLE: 't1' },
+    env: { ...process.env, ORCA_TERMINAL_HANDLE: terminalId },
     stdio: ['pipe', 'pipe', 'inherit']
   })
   const answers = createInterface({ input: server.stdout })[Symbol.asyncIterator]()
@@ -464,4 +464,57 @@ test('one file tells the whole life of an idea', async () => {
   const seconds = (timeOf('done', history) - timeOf('captured', history)) / 1000
   assert.ok(seconds >= 1 && seconds < 60, `${seconds} s from captured to done`)
   assert.deepEqual(running.logs, ["cannot name the agent's tab: Error: orca was not found"])
+})
+
+const show = (running: TestWorker, file: string) => running.request('ideas.showAgent', { workspaceId: 'w1', file })
+
+test('shows the pane of the agent it started, before and after that agent takes the mark over', async () => {
+  await writeIdeas('one.md')
+  await mkdir(join(checkout, '.git'))
+  const running = await start()
+  await running.request('ideas.send', { workspaceId: 'w1', file: 'one.md' })
+  const focused = () => running.host.callsOf('terminal.focus').splice(1)
+  assert.deepEqual(await show(running, 'one.md'), { status: 'shown' })
+  assert.deepEqual(focused(), [{ terminalId: 't1' }])
+
+  const { call, kill } = agent()
+  await call('mark_idea', { file: 'one.md', state: 'building', note: 'planning' })
+  await show(running, 'one.md')
+  assert.deepEqual(focused(), [{ terminalId: 't1' }, { terminalId: 't1' }])
+  await kill('SIGTERM')
+})
+
+test('shows the pane of an agent that marked an idea itself, but only while it is building', async () => {
+  await writeIdeas('one.md', 'two.md')
+  await mkdir(join(checkout, '.git'))
+  const running = await start()
+  const { call, kill } = agent('t7')
+  await call('mark_idea', { file: 'one.md', state: 'building', note: 'planning' })
+  await call('mark_idea', { file: 'two.md', state: 'ready', note: 'tests pass' })
+  await show(running, 'one.md')
+  await assert.rejects(show(running, 'two.md'), /no agent is working on it any more/)
+  await kill('SIGKILL')
+  await assert.rejects(show(running, 'one.md'), /no agent is working on it any more/)
+  assert.deepEqual(running.host.callsOf('terminal.focus'), [{ terminalId: 't7' }])
+})
+
+test("says why it cannot show an agent's pane", async () => {
+  await writeIdeas('one.md', 'two.md')
+  await mkdir(join(checkout, '.git'))
+  const running = await start()
+  const inside = agent()
+  await inside.call('mark_idea', { file: 'one.md', state: 'building', note: 'planning' })
+  running.host.respond('terminal.focus', () => {
+    throw hostError('action_failed', 'no such terminal')
+  })
+  await assert.rejects(show(running, 'one.md'), /its pane cannot be shown and may be closed \(.*no such terminal.*\)/)
+  running.host.respond('terminal.focus', { focused: false })
+  await assert.rejects(show(running, 'one.md'), /Orca did not switch to its pane/)
+
+  const outside = agent('')
+  await outside.call('mark_idea', { file: 'two.md', state: 'building', note: 'planning' })
+  await assert.rejects(show(running, 'two.md'), /does not know its terminal/)
+  assert.equal(running.host.callsOf('terminal.focus').length, 2)
+  await inside.kill('SIGTERM')
+  await outside.kill('SIGTERM')
 })

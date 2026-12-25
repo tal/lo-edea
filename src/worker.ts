@@ -8,7 +8,7 @@ import { archiveIdea, DONE_FOLDER, finishIdea, IDEAS_FOLDER, logIdea, logStopped
 import { MODELS } from './models.ts'
 import { runProgram } from './programs.ts'
 import { slugOf, type IdeasView } from './protocol.ts'
-import { dropGoneAgents, orcaStartedAt, readStates, startBuilding, watchStates } from './states.ts'
+import { dropGoneAgents, findAgent, orcaStartedAt, readStates, startBuilding, watchStates } from './states.ts'
 import { watchIdeas } from './watcher.ts'
 
 /** Naming a tab takes half a second. */
@@ -157,6 +157,22 @@ async function send(orca: OrcaWorkerApi, { checkout, workspaceId, file, prompt, 
   await nameTab(orca, terminalId, tab)
 }
 
+/** Unlike after a launch, showing it is all that was asked for, so every way it can go wrong is reported. */
+async function showAgent(orca: OrcaWorkerApi, checkout: string, file: string, since: number): Promise<void> {
+  const agent = await findAgent(checkout, file, since)
+  if (agent.status === 'gone') throw new Error('no agent is working on it any more')
+  if (agent.status === 'elsewhere') {
+    throw new Error('Lo-Edea does not know its terminal. The agent runs outside Orca, or was started before Lo-Edea kept track of that')
+  }
+  let answer: { focused: boolean }
+  try {
+    answer = await orca.host.call('terminal.focus', { terminalId: agent.terminalId })
+  } catch (error) {
+    throw new Error(`its pane cannot be shown and may be closed (${error instanceof Error ? error.message : String(error)})`)
+  }
+  if (!answer.focused) throw new Error('Orca did not switch to its pane')
+}
+
 export default function activate(orca: OrcaWorkerApi): void {
   const startedAt = orcaStartedAt().catch((error: unknown) => {
     orca.log(`cannot tell when Orca started, so states from before that may show: ${String(error)}`)
@@ -216,6 +232,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     withIdea(idea, async (checkout) => {
       await send(orca, { ...idea, checkout, prompt: refinePrompt(idea.file), tab: `refine: ${slugOf(idea.file)}`, event: 'refine' })
       return { status: 'sent' as const }
+    })
+  )
+
+  orca.panels.handle('ideas.showAgent', (idea) =>
+    withIdea(idea, async (checkout) => {
+      await showAgent(orca, checkout, idea.file, await startedAt)
+      return { status: 'shown' as const }
     })
   )
 
