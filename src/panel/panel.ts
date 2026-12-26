@@ -1,7 +1,7 @@
 // The panel itself: asks the worker, keeps the state and does what the user presses. No build step:
 // Orca strips the types when the page loads this.
 import type { OrcaFrameApi } from 'orca/frame'
-import type { BuildStyle, IdeasView } from '../protocol.ts'
+import type { BuildPlace, BuildStyle, IdeasView } from '../protocol.ts'
 import { draw } from './dom.ts'
 import { filterOf, findRow, followKey, listsOf, parseDays, withFilter, type Menu, type Row, type State } from './state.ts'
 import { load, loadScreen, save, saveScreen, type Focused, type Store } from './storage.ts'
@@ -12,6 +12,8 @@ import { focusName, panelView, type Act, type Actions } from './views.ts'
  * panel is open keeps the worker alive, and catches anything the watcher missed. It also keeps the times right.
  */
 const REFRESH_MS = 60_000
+/** The most that Orca allows; it gives up after 30 s by itself. Making a worktree can take a while in a big project. */
+const WORKTREE_LIMIT_MS = 120_000
 /** How long a click waits for a second one, where doing both would be wrong. */
 export const SECOND_CLICK_MS = 300
 
@@ -176,11 +178,17 @@ export function startPanel(root: HTMLElement, orca: PanelOrca, store: Store): ()
 
   const act = (action: Act, row: Row): Promise<void> =>
     doWith(row, action, () => plugin.request(`ideas.${action}`, { workspaceId: row.workspaceId, file: row.idea.file }))
-  const send = (row: Row, style: BuildStyle): Promise<void> =>
-    doWith(row, 'send', () => plugin.request('ideas.send', { workspaceId: row.workspaceId, file: row.idea.file, style }))
+  const send = (row: Row, style: BuildStyle, where: BuildPlace): Promise<void> =>
+    doWith(row, where === 'here' ? 'send' : 'start a new worktree for', () =>
+      plugin.request(
+        'ideas.send',
+        { workspaceId: row.workspaceId, file: row.idea.file, style, where },
+        where === 'here' ? {} : { timeoutMs: WORKTREE_LIMIT_MS }
+      )
+    )
 
   /** `what` is for the message when it fails. */
-  async function doWith({ key, idea }: Row, what: Act | 'send', ask: () => Promise<unknown>): Promise<void> {
+  async function doWith({ key, idea }: Row, what: Act | 'send' | 'start a new worktree for', ask: () => Promise<unknown>): Promise<void> {
     if (state.acting.includes(key)) return
     change({ acting: [...state.acting, key] })
     try {
@@ -282,7 +290,7 @@ export function startPanel(root: HTMLElement, orca: PanelOrca, store: Store): ()
     open: (row) => void open(row),
     copyPath: (row) => void copyPath(row),
     act: (action, row) => void act(action, row),
-    send: (row, style) => void send(row, style),
+    send: (row, style, where) => void send(row, style, where),
     askDelete(row) {
       change({ expanded: { key: row.key, step: 'confirm-delete' } })
       focus(focusName.cancel)
@@ -295,16 +303,19 @@ export function startPanel(root: HTMLElement, orca: PanelOrca, store: Store): ()
       event.preventDefault()
       showMenu({ kind: 'idea', key: row.key, x: event.clientX, y: event.clientY })
     },
-    chooseStyle(row, event) {
-      // From the right-click menu it takes that menu's place.
-      if (state.menu) return showMenu({ kind: 'send', from: 'idea-menu', key: row.key, x: state.menu.x, y: state.menu.y })
+    chooseStyle(row, event, where) {
+      // From the right-click menu it takes that menu's place. Another selector may be open, which this is not from.
+      if (state.menu?.kind === 'idea') return showMenu({ kind: 'send', from: 'idea-menu', where, key: row.key, x: state.menu.x, y: state.menu.y })
       const { left, bottom } = (event.currentTarget as HTMLElement).getBoundingClientRect()
-      showMenu({ kind: 'send', from: 'button', key: row.key, x: left, y: bottom + 4 })
+      showMenu({ kind: 'send', from: 'button', where, key: row.key, x: left, y: bottom + 4 })
     },
     leaveMenu(pick) {
       const { menu } = state
       change({ menu: null })
-      if (menu) focus(menu.kind === 'send' && menu.from === 'button' ? focusName.send : focusName.row(menu.key))
+      if (menu) {
+        const opener = menu.kind === 'send' && menu.from === 'button' ? (menu.where === 'here' ? focusName.send : focusName.sendNewWorktree) : null
+        focus(opener ?? focusName.row(menu.key))
+      }
       pick?.()
     }
   }

@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { afterEach, assert, beforeEach, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
-import { mainCheckout } from './main-checkout'
+import { mainCheckout, newWorktreesShareIdeas } from './main-checkout'
 import { readStates } from './states'
 import { eventsOf, readHistory } from './test-history'
 import * as main from './worker'
@@ -60,7 +60,7 @@ async function assertUntouched(): Promise<void> {
 }
 
 const row = (id: string, path: string, hostId: string | null = null) =>
-  ({ id, kind: 'worktree', name: id, project: 'demo', path, branch: id, hostId })
+  ({ id, kind: 'worktree', name: id, project: 'demo', projectId: 'p1', path, branch: id, hostId })
 
 /** With the linked worktree in focus. */
 async function start(workspaces = [row('main', project), row('feature', linked)]): Promise<TestWorker> {
@@ -119,6 +119,16 @@ test('a plain folder, a submodule and a worktree of a bare repository keep their
   assert.equal(await mainCheckout(join(root, 'two')), join(root, 'two'))
 })
 
+test('knows which projects share their ideas with a new worktree', async () => {
+  assert.equal(await newWorktreesShareIdeas(project), 'yes')
+  await git(project, 'submodule', '--quiet', 'add', project, 'part')
+  await git(root, 'clone', '-q', '--bare', project, join(root, 'around/.git'))
+  await git(join(root, 'around/.git'), 'worktree', 'add', '-q', join(root, 'around/one'), 'main')
+  for (const folder of ['project/part', 'around/one', 'around', 'programs', 'gone']) {
+    assert.equal(await newWorktreesShareIdeas(join(root, folder)), 'no', folder)
+  }
+})
+
 test('the panel lists, adds, finishes and archives in the main checkout', async () => {
   const running = await start()
   assert.deepEqual(await filesShown(running), { ideas: ['sonar.md'], done: [] })
@@ -134,7 +144,7 @@ test('the panel lists, adds, finishes and archives in the main checkout', async 
   for (const name of ['ideas.archive', 'ideas.finish', 'ideas.delete'] as const) {
     await assert.rejects(running.request(name, { workspaceId: 'feature', file: 'stale.md' }))
   }
-  await assert.rejects(running.request('ideas.send', { workspaceId: 'feature', file: 'stale.md', style: 'std' }))
+  await assert.rejects(running.request('ideas.send', { workspaceId: 'feature', file: 'stale.md', style: 'std', where: 'here' }))
   await assertUntouched()
   assert.deepEqual(running.refusals, [])
 })
@@ -178,7 +188,7 @@ test('opening an idea goes to the main workspace, and says so when Orca does not
 
 test('an agent starts in the worktree, is told the full path, and its idea is being built in every workspace', async () => {
   const running = await start()
-  await running.request('ideas.send', { workspaceId: 'feature', file: 'sonar.md', style: 'std' })
+  await running.request('ideas.send', { workspaceId: 'feature', file: 'sonar.md', style: 'std', where: 'here' })
   await running.request('ideas.refine', { workspaceId: 'feature', file: 'sonar.md' })
   const launches = running.host.callsOf('agent.launch') as { workspaceId: string; prompt: string }[]
   for (const { workspaceId, prompt } of launches) {
@@ -191,9 +201,23 @@ test('an agent starts in the worktree, is told the full path, and its idea is be
   assert.deepEqual([...(await readStates(project, 0))], [['sonar.md', 'building']])
   assert.deepEqual(eventsOf((await readHistory(ideaIn(project, 'sonar.md'))).history), [{ event: 'send' }, { event: 'refine' }])
 
-  await running.request('ideas.send', { workspaceId: 'main', file: 'sonar.md', style: 'std' })
+  await running.request('ideas.send', { workspaceId: 'main', file: 'sonar.md', style: 'std', where: 'here' })
   const { prompt } = running.host.callsOf('agent.launch')[2] as { prompt: string }
   assert.match(prompt, /^Build the idea in `docs\/ideas\/sonar\.md`\. First,/)
+  await assertUntouched()
+})
+
+test('a new worktree made from a linked one belongs to the same project and uses the same ideas', async () => {
+  const running = await start()
+  running.host.respond('workspace.create', { workspaceId: 'new', terminalId: 't2' })
+  const send = (file: string) => running.request('ideas.send', { workspaceId: 'feature', file, style: 'std', where: 'new-worktree' })
+  await assert.rejects(send('stale.md'), /it is gone/)
+  await send('sonar.md')
+  const creates = running.host.callsOf('workspace.create') as { projectId: string; name: string; prompt: string }[]
+  assert.deepEqual(creates.map(({ projectId, name }) => [projectId, name]), [['p1', 'sonar']])
+  assert.ok(creates[0]!.prompt.startsWith(`Build the idea in \`${ideaIn(project, 'sonar.md')}\`. That file is in the project's main checkout`))
+  assert.deepEqual([...(await readStates(project, 0))], [['sonar.md', 'building']])
+  assert.deepEqual(eventsOf((await readHistory(ideaIn(project, 'sonar.md'))).history), [{ event: 'send' }])
   await assertUntouched()
 })
 

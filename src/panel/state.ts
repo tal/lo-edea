@@ -1,5 +1,5 @@
 // What the panel knows, and everything that follows from it without asking anyone.
-import { slugOf, type DoneIdea, type Idea, type IdeasView, type IdeaState, type ListedIdea } from '../protocol.ts'
+import { slugOf, type BuildPlace, type DoneIdea, type Idea, type IdeasView, type IdeaState, type ListedIdea } from '../protocol.ts'
 
 /** An idea on its way to the worker, which can take 20 s to pick a name and only then writes the file. */
 export type NewIdea = { id: string; workspaceId: string; text: string }
@@ -10,9 +10,10 @@ export type Kind = IdeaState | 'done'
 export type Filter = { shown: Kind[]; days: number }
 
 /**
- * `idea`: the right-click menu. `send`: how to build the idea, opened by `from`, which gets the focus back.
+ * `idea`: the right-click menu. `send`: how to build the idea, opened by `from`, which gets the focus back, for an agent
+ * that will work `where`.
  */
-export type Menu = { key: string; x: number; y: number } & ({ kind: 'idea' } | { kind: 'send'; from: 'button' | 'idea-menu' })
+export type Menu = { key: string; x: number; y: number } & ({ kind: 'idea' } | { kind: 'send'; from: 'button' | 'idea-menu'; where: BuildPlace })
 
 export type State = {
   view: IdeasView | { status: 'loading' }

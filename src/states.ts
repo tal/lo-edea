@@ -9,14 +9,17 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { slugKey } from './naming.ts'
-import type { IdeaState } from './protocol.ts'
+import type { BuildPlace, IdeaState } from './protocol.ts'
 
 /** Names another folder to keep the states in. The tests use it to stay away from the real one. */
 export const STATES_VARIABLE = 'LO_EDEA_STATES'
 
 const DEBOUNCE_MS = 50
-/** How long an agent has to start before its idea is normal again. It takes a few seconds. */
-const START_LIMIT_MS = 60_000
+/**
+ * How long an agent has to start before its idea is normal again. It takes a few seconds, but in a new worktree it can
+ * have to wait for the project's setup script, such as an install. Normal too early would invite a second worktree.
+ */
+const START_LIMITS_MS: Record<BuildPlace, number> = { here: 60_000, 'new-worktree': 10 * 60_000 }
 
 /** An idea without one of these is normal. */
 type Mark = { file: string; state: Exclude<IdeaState, 'normal'> } & (
@@ -26,6 +29,8 @@ type Mark = { file: string; state: Exclude<IdeaState, 'normal'> } & (
     }
   | /** Orca's id for the terminal of an agent that was just started, until its MCP server puts in its `pid`. */ {
       terminalId: string
+      /** Without one it is `here`. */
+      where?: BuildPlace
     }
 )
 
@@ -46,8 +51,8 @@ export async function setState(checkout: string, file: string, state: IdeaState,
 }
 
 /** For the worker, right after it started an agent on an idea: planning and interviews count as building too. */
-export const startBuilding = (checkout: string, file: string, terminalId: string): Promise<void> =>
-  writeMark(checkout, { file, state: 'building', terminalId })
+export const startBuilding = (checkout: string, file: string, terminalId: string, where?: BuildPlace): Promise<void> =>
+  writeMark(checkout, { file, state: 'building', terminalId, where })
 
 async function writeMark(checkout: string, mark: Mark): Promise<void> {
   const path = pathOf(checkout, mark.file)
@@ -104,7 +109,7 @@ async function readCurrentMarks(checkout: string, since: number) {
   const marks = await readMarks(checkout)
   const agentOf = (mark: (typeof marks)[number]): 'running' | 'gone' => {
     if ('pid' in mark) return processOf(mark.pid)
-    return Date.now() - mark.at < START_LIMIT_MS ? 'running' : 'gone'
+    return Date.now() - mark.at < START_LIMITS_MS[mark.where ?? 'here'] ? 'running' : 'gone'
   }
   return marks.filter((mark) => mark.at >= since && (mark.state === 'ready' || agentOf(mark) === 'running'))
 }

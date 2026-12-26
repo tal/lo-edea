@@ -204,7 +204,7 @@ test('expands one idea at a time, and shrinks it again', async () => {
   assert.deepEqual(states(), ['true', 'false'])
   hands.pressRow(1)
   assert.deepEqual(states(), ['false', 'true'])
-  assert.deepEqual(ideaButtons(), ['Edit', 'Refine', 'Send to agent', 'Archive', 'Delete'])
+  assert.deepEqual(ideaButtons(), ['Edit', 'Refine', 'Send to agent', 'New worktree', 'Archive', 'Delete'])
   hands.pressRow(1)
   assert.deepEqual([states(), ideaButtons()], [['false', 'false'], []])
 })
@@ -364,22 +364,22 @@ test('an idea that is being renamed has a bar and nothing to do with it, until i
   await open({ 'ideas.list': () => answer })
   assert.equal(bars(), 1)
   hands.pressRow(0)
-  assert.deepEqual(ideaButtons(), ['Edit (off)', 'Refine (off)', 'Send to agent (off)', 'Archive (off)', 'Delete (off)'])
+  assert.deepEqual(ideaButtons(), ['Edit (off)', 'Refine (off)', 'Send to agent (off)', 'New worktree (off)', 'Archive (off)', 'Delete (off)'])
   hands.rightPress(hands.row(0))
-  assert.deepEqual(menuItems(), ['Edit (off)', 'Copy path (off)', 'Refine (off)', 'Send to agent (off)', 'Archive (off)', 'Delete… (off)'])
+  assert.deepEqual(menuItems(), ['Edit (off)', 'Copy path (off)', 'Refine (off)', 'Send to agent (off)', 'New worktree (off)', 'Archive (off)', 'Delete… (off)'])
   hands.key('Escape')
   hands.doublePressRow(0)
   await fake.settled()
   assert.deepEqual(fake.callsOf('ideas.open'), [])
   hands.pressRow(1)
-  assert.deepEqual(ideaButtons(), ['Edit', 'Refine', 'Send to agent', 'Archive', 'Delete'])
+  assert.deepEqual(ideaButtons(), ['Edit', 'Refine', 'Send to agent', 'New worktree', 'Archive', 'Delete'])
 
   answer = ready('ping', 'radar')
   fake.hear('ideas.changed', { workspaceId: 'w1' })
   await fake.settled()
   assert.deepEqual([titles(), bars()], [['ping: ping', 'radar: radar'], 0])
   hands.pressRow(0)
-  assert.deepEqual(ideaButtons(), ['Edit', 'Refine', 'Send to agent', 'Archive', 'Delete'])
+  assert.deepEqual(ideaButtons(), ['Edit', 'Refine', 'Send to agent', 'New worktree', 'Archive', 'Delete'])
 })
 
 test('ideas look different while being built and when ready, and only a ready one can be marked done', async () => {
@@ -792,7 +792,7 @@ test('the right-click menu does what the buttons do, without expanding the idea'
   await open(twoIdeas())
   for (const [name, item] of [['ideas.open', 'Edit'], ['ideas.refine', 'Refine'], ['ideas.archive', 'Archive']] as const) {
     hands.rightPress(hands.row(0))
-    assert.deepEqual(menuItems(), ['Edit', 'Copy path', 'Refine', 'Send to agent', 'Archive', 'Delete…'])
+    assert.deepEqual(menuItems(), ['Edit', 'Copy path', 'Refine', 'Send to agent', 'New worktree', 'Archive', 'Delete…'])
     hands.press(item)
     assert.deepEqual([menuItems(), ideaButtons()], [[], []])
     await fake.settled()
@@ -819,7 +819,7 @@ test('Send to agent asks how to build the idea, and sends it only then', async (
     assert.deepEqual(menuItems(), [])
     assert.throws(() => hands.press('Send to agent'), /is off/)
     await fake.settled()
-    assert.deepEqual(fake.callsOf('ideas.send').slice(before), [{ workspaceId: 'w1', file: 'radar.md', style }])
+    assert.deepEqual(fake.callsOf('ideas.send').slice(before), [{ workspaceId: 'w1', file: 'radar.md', style, where: 'here' }])
     assert.deepEqual(ideaButtons(), [])
   }
 })
@@ -834,7 +834,7 @@ test('Send to agent in the right-click menu puts the ways to build in its place'
   assert.deepEqual([style.left, style.top], [left, top])
   hands.press('Dynamic large')
   await fake.settled()
-  assert.deepEqual(fake.callsOf('ideas.send'), [{ workspaceId: 'w1', file: 'sonar.md', style: 'dynamic-large' }])
+  assert.deepEqual(fake.callsOf('ideas.send'), [{ workspaceId: 'w1', file: 'sonar.md', style: 'dynamic-large', where: 'here' }])
 })
 
 test('the ways to build work by keyboard, and Escape sends nothing and goes back to where they were opened', async () => {
@@ -855,6 +855,91 @@ test('the ways to build work by keyboard, and Escape sends nothing and goes back
   hands.key('Escape')
   assert.deepEqual([menuItems(), root.ownerDocument.activeElement === hands.row(1)], [[], true])
   assert.deepEqual(fake.callsOf('ideas.send'), [])
+})
+
+const PLACES = [['Send to agent', 'here'], ['New worktree', 'new-worktree']] as const
+const menuLabel = (): string | null => root.querySelector('.menu')?.getAttribute('aria-label') ?? null
+
+test('both buttons and both menu items send the picked style to their own place, and only after the pick', async () => {
+  await open({ 'ideas.list': () => ready('radar'), 'ideas.send': () => ({ status: 'sent' }) })
+  for (const [name, where] of PLACES) {
+    for (const from of ['button', 'menu'] as const) {
+      for (const [text, style] of STYLES) {
+        if (from === 'button') hands.pressRow(0)
+        else hands.rightPress(hands.row(0))
+        const before = fake.callsOf('ideas.send').length
+        hands.press(name)
+        assert.deepEqual([menuItems(), menuLabel(), focused()], [STYLES.map(([one]) => one), `${name}: radar: radar`, 'Std'])
+        await fake.settled()
+        assert.equal(fake.callsOf('ideas.send').length, before)
+        hands.press(text)
+        await fake.settled()
+        assert.deepEqual(fake.callsOf('ideas.send').slice(before), [{ workspaceId: 'w1', file: 'radar.md', style, where }])
+        assert.deepEqual([menuItems(), ideaButtons(), problem()], [[], [], null])
+      }
+    }
+  }
+})
+
+test('waits as long as Orca allows for a new worktree, which can take longer than the usual 30 s', async () => {
+  await open({ 'ideas.list': () => ready('radar'), 'ideas.send': () => ({ status: 'sent' }) })
+  for (const [name] of PLACES) {
+    hands.pressRow(0)
+    hands.press(name)
+    hands.press('Std')
+    await fake.settled()
+  }
+  assert.deepEqual(fake.limitsOf('ideas.send'), [undefined, 120_000])
+})
+
+test('New worktree opens the same selector by keyboard, and Escape goes back to where it was opened', async () => {
+  await open(twoIdeas())
+  hands.pressRow(0)
+  hands.press('New worktree')
+  const visited = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'ArrowLeft', 'Home', 'End'].map((key) => {
+    hands.key(key)
+    return focused()
+  })
+  assert.deepEqual(visited, ['Dynamic small', 'Dynamic medium', 'Dynamic small', 'Std', 'Dynamic large', 'Std', 'Dynamic large'])
+  hands.key('Escape')
+  assert.deepEqual([menuItems(), focused()], [[], 'New worktree'])
+
+  // Shrunk, so that the menu's item is the only one with that name.
+  hands.pressRow(0)
+  hands.rightPress(hands.row(1))
+  hands.press('New worktree')
+  hands.key('Escape')
+  assert.deepEqual([menuItems(), root.ownerDocument.activeElement === hands.row(1)], [[], true])
+  assert.deepEqual(fake.callsOf('ideas.send'), [])
+})
+
+test('going straight from one selector to the other places and labels it anew', async () => {
+  await open(twoIdeas())
+  hands.pressRow(0)
+  const button = (name: string) => hands.all('.actions button').find((one) => nameOf(one) === name)!
+  // The simulated DOM has no layout, so the panel gets a size and each button a place of its own.
+  Object.defineProperties(root.ownerDocument.documentElement, { clientWidth: { value: 320 }, clientHeight: { value: 800 } })
+  for (const [index, [name]] of PLACES.entries()) {
+    button(name).getBoundingClientRect = () => ({ left: 10 + index * 20, top: 0, bottom: 30 + index * 20 }) as DOMRect
+  }
+  for (const [name, left, top] of [['Send to agent', '10px', '34px'], ['New worktree', '30px', '54px'], ['Send to agent', '10px', '34px']] as const) {
+    hands.press(name)
+    const { style } = root.querySelector<HTMLElement>('.menu')!
+    assert.deepEqual([menuLabel(), style.left, style.top], [`${name}: radar: radar`, left, top])
+  }
+  hands.key('Escape')
+  assert.equal(focused(), 'Send to agent')
+})
+
+test('a new worktree that cannot be started says so, and keeps the idea', async () => {
+  await open({ 'ideas.list': () => ready('radar'), 'ideas.send': failing('no base branch') })
+  hands.pressRow(0)
+  hands.press('New worktree')
+  hands.press('Std')
+  await fake.settled()
+  assert.equal(problem(), 'Could not start a new worktree for radar.md: no base branch')
+  assert.deepEqual([titles(), ideaButtons().filter((one) => one.endsWith('(off)'))], [['radar: radar'], []])
+  assert.equal(hands.row(0).getAttribute('aria-expanded'), 'true')
 })
 
 test('Copy path in the menu asks for the file in its own folder, and says so when that fails', async () => {
@@ -903,7 +988,7 @@ test('the menu works by keyboard, and closes by Escape, a press elsewhere and wh
   const pointerDown = (target: Element) => target.dispatchEvent(new Event('pointerdown', { bubbles: true }))
   hands.rightPress(hands.row(0))
   pointerDown(hands.all('[role=menuitem]')[1]!)
-  assert.equal(menuItems().length, 6)
+  assert.equal(menuItems().length, 7)
   pointerDown(root.querySelector('h2')!)
   assert.deepEqual(menuItems(), [])
 
@@ -989,7 +1074,7 @@ test('while something is done with an idea, only its own buttons are off, and th
   refine.focus()
   hands.press('Refine')
   await later(0)
-  assert.deepEqual(ideaButtons(), ['Edit', 'Refine (off)', 'Send to agent (off)', 'Archive (off)', 'Delete (off)'])
+  assert.deepEqual(ideaButtons(), ['Edit', 'Refine (off)', 'Send to agent (off)', 'New worktree (off)', 'Archive (off)', 'Delete (off)'])
   // A browser takes the focus from an element with this one.
   assert.equal(refine.hasAttribute('disabled'), false)
   assert.ok(root.ownerDocument.activeElement === refine)
@@ -998,7 +1083,7 @@ test('while something is done with an idea, only its own buttons are off, and th
   assert.equal(fake.callsOf('ideas.refine').length, 1)
 
   hands.pressRow(1)
-  assert.deepEqual(ideaButtons(), ['Edit', 'Refine', 'Send to agent', 'Archive', 'Delete'])
+  assert.deepEqual(ideaButtons(), ['Edit', 'Refine', 'Send to agent', 'New worktree', 'Archive', 'Delete'])
   done()
   await fake.settled()
 })
@@ -1050,7 +1135,7 @@ test('draws every scene of `bun run shots`', async () => {
   const drawnBy: Record<string, string> = {
     loading: '.loading', empty: '.empty', failed: '[role=alert]', 'missing-folder': '.empty', remote: '.empty', 'no-workspace': '.empty',
     'nothing-shown': '[aria-invalid]', 'filters-off': '.empty', adding: '[role=progressbar]', naming: '[role=progressbar]',
-    'delete-question': '.question', menu: '.menu', 'send-menu': '.menu', done: 'time', expanded: '.actions', building: '.actions', ready: '.actions'
+    'delete-question': '.question', menu: '.menu', 'send-menu': '.menu', 'worktree-menu': '.menu', done: 'time', expanded: '.actions', building: '.actions', ready: '.actions'
   }
   for (const [name, scene] of Object.entries(scenes)) {
     const { requests, saved: before } = propsOf(scene)

@@ -159,5 +159,6 @@ try {
 } finally {
   await chrome.close()
   server.close()
-  await rm(profile, { recursive: true, force: true })
+  // Chrome's helpers can still write there for a moment after it is gone.
+  await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 }

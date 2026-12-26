@@ -1,6 +1,6 @@
 // For the tests and `bun run shots` only: stands in for Orca and the worker, and for the user's hands. Runs in Node and
 // in a browser, so it imports neither.
-import type { PluginBridgeApi, PluginRequestInput, PluginRequestOutput, PluginRequests } from 'orca'
+import type { PluginBridgeApi, PluginRequestInput, PluginRequestOptions, PluginRequestOutput, PluginRequests } from 'orca'
 import type { PanelOrca } from './panel.ts'
 
 type Name = keyof PluginRequests
@@ -10,7 +10,7 @@ type Heard = 'workspace.changed' | 'ideas.changed'
 
 /** `readContext` says which workspace has the focus, as Orca itself does. */
 export function fakeOrca(requests: Requests, readContext: () => { workspaceId?: string } | null | Promise<never> = () => null) {
-  const calls: { name: string; input: unknown }[] = []
+  const calls: { name: string; input: unknown; options: PluginRequestOptions }[] = []
   const listeners = new Map<string, Set<(payload: unknown) => unknown>>()
   let open = 0
 
@@ -19,8 +19,8 @@ export function fakeOrca(requests: Requests, readContext: () => { workspaceId?: 
     listeners.set(event, all.add(listener as (payload: unknown) => unknown))
     return { dispose: () => void all.delete(listener as (payload: unknown) => unknown) }
   }
-  async function request(name: string, input?: unknown): Promise<unknown> {
-    calls.push({ name, input })
+  async function request(name: string, input?: unknown, options: PluginRequestOptions = {}): Promise<unknown> {
+    calls.push({ name, input, options })
     const answer = (requests as Record<string, ((input: unknown) => unknown) | undefined>)[name]
     open++
     try {
@@ -45,6 +45,8 @@ export function fakeOrca(requests: Requests, readContext: () => { workspaceId?: 
     orca,
     /** The inputs of every request with this name, in order. */
     callsOf: (name: Name): unknown[] => calls.filter((call) => call.name === name).map(({ input }) => input),
+    /** How long the panel would wait for each of those; `undefined` is Orca's own 30 s. */
+    limitsOf: (name: Name): (number | undefined)[] => calls.filter((call) => call.name === name).map(({ options }) => options.timeoutMs),
     hear(event: Heard, payload: unknown = {}): void {
       for (const listener of listeners.get(event) ?? []) listener(payload)
     },

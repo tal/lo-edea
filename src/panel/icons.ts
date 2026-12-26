@@ -8,6 +8,7 @@ const dot = (x: number, y: number, radius: number): string => `M${x - radius} ${
 const SHAPES = {
   add: ['M5 12h14', 'M12 5v14'],
   agent: ['M12 8V4H8', 'M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z', 'M2 14h2', 'M20 14h2', 'M15 13v2', 'M9 13v2'],
+  branch: ['M6 3v12', dot(18, 6, 3), dot(6, 18, 3), 'M18 9a9 9 0 0 1-9 9'],
   check: ['M20 6 9 17l-5-5'],
   cloud: ['M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z'],
   collapse: ['m7 20 5-5 5 5', 'm7 4 5 5 5-5'],

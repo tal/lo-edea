@@ -6,10 +6,10 @@ import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { createIdeaJobs, type IdeaJobs } from './idea-jobs.ts'
 import { archiveIdea, DONE_FOLDER, finishIdea, IDEAS_FOLDER, logIdea, logStopped, readDoneIdeas, requireIdeaFile, trashIdea } from './ideas.ts'
-import { mainCheckout } from './main-checkout.ts'
+import { mainCheckout, newWorktreesShareIdeas } from './main-checkout.ts'
 import { MODELS } from './models.ts'
 import { runProgram } from './programs.ts'
-import { slugOf, type BuildStyle, type IdeasView } from './protocol.ts'
+import { slugOf, type BuildPlace, type BuildStyle, type IdeasView } from './protocol.ts'
 import { dropGoneAgents, findAgent, orcaStartedAt, readStates, startBuilding, watchStates } from './states.ts'
 import { watchIdeas } from './watcher.ts'
 
@@ -84,6 +84,8 @@ async function list(orca: OrcaWorkerApi, ideaJobs: IdeaJobs): Promise<IdeasView>
 }
 
 type Place = {
+  /** The one the panel showed. */
+  workspace: Workspace
   /** Where the ideas are: the project's main checkout. */
   checkout: string
   /** What an agent in the workspace can call the ideas folder: a full path if that is in another checkout. */
@@ -96,7 +98,7 @@ async function placeOfIdeas(orca: OrcaWorkerApi, workspaceId: string): Promise<P
   if (!workspace) throw new Error('that workspace is gone')
   if (placeOf(workspace) === 'remote') throw new Error(`${labelOf(workspace)} is on another host`)
   const checkout = await mainCheckout(workspace.path)
-  return { checkout, folder: checkout === workspace.path ? IDEAS_FOLDER : join(checkout, IDEAS_FOLDER) }
+  return { workspace, checkout, folder: checkout === workspace.path ? IDEAS_FOLDER : join(checkout, IDEAS_FOLDER) }
 }
 
 const realPathOf = (path: string): Promise<string> => realpath(path).catch(() => path)
@@ -147,9 +149,14 @@ const buildWith = (style: BuildStyle): string =>
       `with fewer than ${WORKFLOW_AGENTS[style]} agents in total, whatever size your settings suggest. ` +
       'Say in the plan how you will split the work between them. If you do not have that tool, tell me so in the plan and build it without. '
 
+// Only an agent in a new worktree has a branch that is all its own. What becomes of it is up to the user.
+const COMMIT_FIRST = "commit the work on this worktree's own branch, and nothing in the main checkout, then "
+const ASK_ABOUT_BRANCH =
+  ' After that, ask me whether to merge the branch, open a pull request or leave it as it is, and do none of those until I answer.'
+
 // Both prompts ask for a check the agent can run itself: it is the most cited way to get better work
 // out of Claude Code (code.claude.com/docs/en/best-practices, "Give Claude a check to run").
-const planPrompt = (file: string, folder: string, style: BuildStyle): string =>
+const planPrompt = (file: string, folder: string, style: BuildStyle, where: BuildPlace): string =>
   `Build the idea in \`${folder}/${file}\`. ${whereIdeasAre(folder)}${markFirst(file)}` +
   'Then plan it with me before you build it: read it, look at how it would fit this project, ' +
   'ask me about anything unclear, then propose a plan. ' +
@@ -161,9 +168,10 @@ const planPrompt = (file: string, folder: string, style: BuildStyle): string =>
   'Then build all of it without asking again, run that check, fix what fails and run it again until it passes, then show me its output. ' +
   'Only when the whole idea is built and the check passes, mark it `ready`, with what you built and checked as the note, and leave it there for me to check. ' +
   'If I say something is wrong with it, mark it `building` with that as the note before you fix it, and `ready` again once the check passes. ' +
-  'Only when I say it is good, call the `finish_idea` tool of the same server. ' +
+  `Only when I say it is good, ${where === 'new-worktree' ? COMMIT_FIRST : ''}call the \`finish_idea\` tool of the same server. ` +
   `If you do not have those tools, skip the marks, and when I say it is good move the file to \`${folder}/${DONE_FOLDER}/\` ` +
-  'yourself, without overwriting anything there.'
+  'yourself, without overwriting anything there.' +
+  (where === 'new-worktree' ? ASK_ABOUT_BRANCH : '')
 
 const refinePrompt = (file: string, folder: string): string =>
   `Help me refine the idea in \`${folder}/${file}\`. ${whereIdeasAre(folder)}${markFirst(file)}` +
@@ -189,19 +197,58 @@ async function nameTab(orca: OrcaWorkerApi, terminalId: string, title: string): 
   }
 }
 
-type Launch = { checkout: string; workspaceId: string; file: string; prompt: string; tab: string; event: 'refine' | 'send' }
+/** Starts an agent, and gives its terminal if Orca names one. */
+type Start = () => Promise<{ terminalId?: string }>
 
-async function send(orca: OrcaWorkerApi, { checkout, workspaceId, file, prompt, tab, event }: Launch): Promise<void> {
+async function launchHere(orca: OrcaWorkerApi, { workspace, checkout }: Place, file: string, prompt: string) {
   // Fails here, rather than starting an agent on an idea that is gone.
   await stat(join(checkout, IDEAS_FOLDER, file))
-  const { terminalId } = await orca.host.call('agent.launch', { workspaceId, agent: 'claude', prompt })
+  return orca.host.call('agent.launch', { workspaceId: workspace.id, agent: 'claude', prompt })
+}
+
+/** Orca shows the new workspace, and starts the agent once the project's own setup script has run. */
+async function launchInNewWorktree(orca: OrcaWorkerApi, { workspace, checkout }: Place, file: string, prompt: string) {
+  // All of these before Orca makes anything, as nobody would clean up the worktree.
+  const path = join(checkout, IDEAS_FOLDER, file)
+  await stat(path).catch((error: NodeJS.ErrnoException) => {
+    throw error.code === 'ENOENT' ? new Error(`it is gone: there is no ${path}`) : error
+  })
+  const { projectId, hostId } = workspace
+  if (!projectId) throw new Error(`Orca has no project for ${labelOf(workspace)}, so it cannot make a worktree of it`)
+  if ((await newWorktreesShareIdeas(checkout)) === 'no') {
+    throw new Error(`a new worktree would not have the ideas, because ${checkout} is not the main checkout of a Git project`)
+  }
+  return orca.host.call('workspace.create', {
+    projectId,
+    // Orca wants to know when it has the same project on two hosts.
+    ...(hostId ? { hostId } : {}),
+    name: slugOf(file),
+    agent: 'claude',
+    prompt,
+    open: true
+  })
+}
+
+type Launch = { checkout: string; file: string; tab: string; event: 'refine' | 'send'; where: BuildPlace; start: Start }
+
+async function send(orca: OrcaWorkerApi, { checkout, file, tab, event, where, start }: Launch): Promise<void> {
+  const { terminalId } = await start()
+  // Without one, the agent still marks the idea itself: its prompt asks for that first.
+  if (terminalId) await markStarted(orca, checkout, file, terminalId, where)
+  await logIdea(checkout, file, { event }, logAbout(orca, file))
+  if (terminalId) await showStarted(orca, terminalId, tab)
+}
+
+async function markStarted(orca: OrcaWorkerApi, checkout: string, file: string, terminalId: string, where: BuildPlace): Promise<void> {
   try {
     // Not left to the agent, which can forget.
-    await startBuilding(checkout, file, terminalId)
+    await startBuilding(checkout, file, terminalId, where)
   } catch (error) {
     orca.log(`cannot mark ${file} as being built: ${String(error)}`)
   }
-  await logIdea(checkout, file, { event }, logAbout(orca, file))
+}
+
+async function showStarted(orca: OrcaWorkerApi, terminalId: string, tab: string): Promise<void> {
   try {
     await orca.host.call('terminal.focus', { terminalId })
   } catch (error) {
@@ -287,16 +334,46 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   )
 
-  orca.panels.handle('ideas.send', (idea) =>
-    withIdea(idea, async (checkout, { folder }) => {
-      await send(orca, { ...idea, checkout, prompt: planPrompt(idea.file, folder, idea.style), tab: `build: ${slugOf(idea.file)}`, event: 'send' })
+  /** The ideas that Orca is making a worktree for, by path. */
+  const creating = new Set<string>()
+
+  /**
+   * Orca sets no limit to making a worktree, but a panel can wait 120 s at most. This goes on after
+   * that, and marks the idea when it is done. Until that shows, trying again must not make a second worktree.
+   */
+  async function createOnce<T>(checkout: string, file: string, create: () => Promise<T>): Promise<T> {
+    const key = join(await realPathOf(checkout), file)
+    if (creating.has(key)) {
+      throw Object.assign(new Error('Orca is still making a worktree for it'), { code: 'conflict' })
+    }
+    creating.add(key)
+    try {
+      return await create()
+    } finally {
+      creating.delete(key)
+    }
+  }
+
+  orca.panels.handle('ideas.send', ({ workspaceId, file, style, where }) =>
+    withIdea({ workspaceId, file }, async (checkout, place) => {
+      const launch = { checkout, file, tab: `build: ${slugOf(file)}`, event: 'send', where } as const
+      if (where === 'new-worktree') {
+        // The full path, also from the main checkout: the agent starts elsewhere.
+        const prompt = planPrompt(file, join(checkout, IDEAS_FOLDER), style, where)
+        const start: Start = () => launchInNewWorktree(orca, place, file, prompt)
+        await createOnce(checkout, file, () => send(orca, { ...launch, start }))
+      } else {
+        const prompt = planPrompt(file, place.folder, style, where)
+        await send(orca, { ...launch, start: () => launchHere(orca, place, file, prompt) })
+      }
       return { status: 'sent' as const }
     })
   )
 
-  orca.panels.handle('ideas.refine', (idea) =>
-    withIdea(idea, async (checkout, { folder }) => {
-      await send(orca, { ...idea, checkout, prompt: refinePrompt(idea.file, folder), tab: `refine: ${slugOf(idea.file)}`, event: 'refine' })
+  orca.panels.handle('ideas.refine', ({ workspaceId, file }) =>
+    withIdea({ workspaceId, file }, async (checkout, place) => {
+      const start: Start = () => launchHere(orca, place, file, refinePrompt(file, place.folder))
+      await send(orca, { checkout, file, tab: `refine: ${slugOf(file)}`, event: 'refine', where: 'here', start })
       return { status: 'sent' as const }
     })
   )

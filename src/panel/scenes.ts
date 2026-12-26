@@ -84,6 +84,13 @@ export const scenes: Record<string, Scene> = {
       hands.press('Send to agent')
     }
   },
+  'worktree-menu': {
+    view: ready(mixed),
+    act(hands) {
+      hands.pressRow(0)
+      hands.press('New worktree')
+    }
+  },
   html: { view: ready([listed('normal', '<b>x<b>.md', '', '<img src=x onerror="document.title=1"> & <script>1</script>', '<b>bold</b> &amp;')]) },
   failed: { view: 'fails' },
   'missing-folder': { view: { status: 'missing-folder', workspaceId: WORKSPACE, workspace: 'boat' } },

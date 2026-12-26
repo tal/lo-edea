@@ -1,6 +1,6 @@
 // Finds a project's main checkout. All its linked worktrees share the ideas there, instead of each showing the copies
 // that its own branch happens to have.
-import { readFile, realpath } from 'node:fs/promises'
+import { readFile, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 
 const isAbsent = (error: unknown): boolean =>
@@ -39,4 +39,17 @@ export async function mainCheckout(checkout: string): Promise<string> {
   const gitFolder = resolve(own, common.trim())
   if (basename(gitFolder) !== '.git' || (await kindOf(gitFolder)) === 'bare') return checkout
   return dirname(gitFolder)
+}
+
+/**
+ * Whether a new worktree of the project would find its way back to the ideas in `checkout`, which `mainCheckout` gave.
+ * Not without a `.git` folder there: then it is a plain folder, a submodule or a worktree of a bare repository.
+ */
+export async function newWorktreesShareIdeas(checkout: string): Promise<'yes' | 'no'> {
+  const gitFolder = join(checkout, '.git')
+  const found = await stat(gitFolder).catch((error: unknown) => {
+    if (isAbsent(error)) return null
+    throw error
+  })
+  return found?.isDirectory() && (await kindOf(gitFolder)) === 'normal' ? 'yes' : 'no'
 }

@@ -1,5 +1,5 @@
 // What the panel looks like for a given state. Nothing in here changes anything; that is up to `Actions`.
-import type { BuildStyle, IdeaState } from '../protocol.ts'
+import type { BuildPlace, BuildStyle, IdeaState } from '../protocol.ts'
 import { h, type Child, type VNode } from './dom.ts'
 import { icon, type IconName } from './icons.ts'
 import {
@@ -35,13 +35,13 @@ export type Actions = {
   open(row: Row): void
   copyPath(row: Row): void
   act(action: Act, row: Row): void
-  send(row: Row, style: BuildStyle): void
+  send(row: Row, style: BuildStyle, where: BuildPlace): void
   /** Shows the question in the idea itself. */
   askDelete(row: Row): void
   keep(row: Row): void
   openMenu(row: Row, event: MouseEvent): void
   /** Opens the menu with the ways to build an idea, at the pressed button or in place of the right-click menu. */
-  chooseStyle(row: Row, event: MouseEvent): void
+  chooseStyle(row: Row, event: MouseEvent, where: BuildPlace): void
   /** Closes the menu, then does what was picked, if anything. */
   leaveMenu(pick?: () => void): void
 }
@@ -49,7 +49,7 @@ export type Actions = {
 export type Scene = { state: State; actions: Actions; now: number; locale: string }
 
 /** Names an element that `panel.ts` may give the focus. Other buttons go by what they say. */
-export const focusName = { row: (key: string) => `row ${key}`, delete: 'delete', cancel: 'cancel', send: 'send', newIdea: 'new idea', days: 'days' } as const
+export const focusName = { row: (key: string) => `row ${key}`, delete: 'delete', cancel: 'cancel', send: 'send', sendNewWorktree: 'send new worktree', newIdea: 'new idea', days: 'days' } as const
 
 const LOOKS: Record<IdeaState, { icon: IconName; says?: string }> = {
   normal: { icon: 'lightbulb' },
@@ -237,11 +237,18 @@ function ideaButtons({ state, actions }: Scene, row: Row): VNode {
         title: 'Start a new Claude that searches the code and asks what you meant',
         off
       }),
-      button('Send to agent', (event) => actions.chooseStyle(row, event), {
+      button('Send to agent', (event) => actions.chooseStyle(row, event, 'here'), {
         icon: 'agent',
         title: 'Start a new Claude that plans this idea with you, then builds it',
         off,
         focus: focusName.send,
+        opens: 'menu'
+      }),
+      button('New worktree', (event) => actions.chooseStyle(row, event, 'new-worktree'), {
+        icon: 'branch',
+        title: 'Start a new Claude in a new worktree with its own branch, which plans this idea with you, then builds it',
+        off,
+        focus: focusName.sendNewWorktree,
         opens: 'menu'
       })
     ),
@@ -333,16 +340,19 @@ function menu(scene: Scene): VNode | null {
   const row = state.menu ? findRow(state, state.menu.key) : undefined
   if (!state.menu || !row) return null
   const { kind } = state.menu
+  const title = titleOf(row.idea)
+  const label =
+    state.menu.kind === 'idea' ? title : `${state.menu.where === 'here' ? 'Send to agent' : 'New worktree'}: ${title}`
   return h(
     'div',
     {
       // Another menu is another element, so nothing of the one before it, such as its place, is left.
-      key: `menu ${kind}`,
+      key: state.menu.kind === 'idea' ? 'menu idea' : `menu send ${state.menu.where}`,
       class: 'menu',
       'data-kind': kind,
       role: 'menu',
       tabindex: '-1',
-      'aria-label': kind === 'send' ? `Send to agent: ${titleOf(row.idea)}` : titleOf(row.idea),
+      'aria-label': label,
       on: {
         contextmenu: (event) => event.preventDefault(),
         keydown: (event) => {
@@ -353,12 +363,12 @@ function menu(scene: Scene): VNode | null {
         }
       }
     },
-    ...(kind === 'send' ? styleItems(scene, row) : ideaItems(scene, row))
+    ...(state.menu.kind === 'send' ? styleItems(scene, row, state.menu.where) : ideaItems(scene, row))
   )
 }
 
 /** Std on the left, and the dynamic ones together on the right. */
-function styleItems({ state, actions }: Scene, row: Row): Child[] {
+function styleItems({ state, actions }: Scene, row: Row, where: BuildPlace): Child[] {
   const off = offWhile(state, row)
   const [std, ...dynamic] = STYLES.map(({ style, icon: name, text, title }) =>
     h(
@@ -372,7 +382,7 @@ function styleItems({ state, actions }: Scene, row: Row): Child[] {
         'aria-label': text,
         title: `${text}: ${title}`,
         ...offProps(off),
-        on: { click: () => actions.leaveMenu(() => actions.send(row, style)) }
+        on: { click: () => actions.leaveMenu(() => actions.send(row, style, where)) }
       },
       icon(name)
     )
@@ -409,7 +419,8 @@ function ideaItems({ state, actions }: Scene, row: Row): Child[] {
     ...(row.folder === 'active'
       ? [
           item('search', 'Refine', act('refine')),
-          item('agent', 'Send to agent', (event) => actions.chooseStyle(row, event), { off, opens: 'menu' }),
+          item('agent', 'Send to agent', (event) => actions.chooseStyle(row, event, 'here'), { off, opens: 'menu' }),
+          item('branch', 'New worktree', (event) => actions.chooseStyle(row, event, 'new-worktree'), { off, opens: 'menu' }),
           h('div', { class: 'separator', role: 'separator' }),
           item('package', 'Archive', act('archive')),
           item('delete', 'Delete…', leaving(() => actions.askDelete(row)), { off, tone: 'danger' })

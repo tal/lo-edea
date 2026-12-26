@@ -27,6 +27,12 @@ export type IdeaState = 'normal' | 'building' | 'ready'
  */
 export type BuildStyle = 'std' | 'dynamic-small' | 'dynamic-medium' | 'dynamic-large'
 
+/**
+ * Where the agent that builds an idea works. `here`: in the workspace the panel shows. `new-worktree`: in a new
+ * workspace, with a branch of its own.
+ */
+export type BuildPlace = 'here' | 'new-worktree'
+
 /** While `naming` is running the file is about to get another name or its emojis, so nothing may use it. */
 export type ListedIdea = Idea & { naming: 'idle' | 'running'; state: IdeaState }
 
@@ -73,8 +79,11 @@ declare module 'orca' {
     'ideas.finish': { input: { workspaceId: string; file: string }; output: { status: 'finished'; file: string } }
     /** Moves one idea to the macOS Trash. */
     'ideas.delete': { input: { workspaceId: string; file: string }; output: { status: 'deleted' } }
-    /** Starts a new Claude in the workspace, with one idea to plan, and shows its terminal. */
-    'ideas.send': { input: { workspaceId: string; file: string; style: BuildStyle }; output: { status: 'sent' } }
+    /** Starts a new Claude with one idea to plan, in the workspace or in a new one, and shows its terminal. */
+    'ideas.send': {
+      input: { workspaceId: string; file: string; style: BuildStyle; where: BuildPlace }
+      output: { status: 'sent' }
+    }
     /** Starts a new Claude that asks what the idea means and rewrites its file, and shows its terminal. */
     'ideas.refine': { input: { workspaceId: string; file: string }; output: { status: 'sent' } }
     /** Shows the terminal of the agent that is building an idea. Fails when that does not work, saying why. */
