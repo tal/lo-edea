@@ -18,6 +18,10 @@ let checkout = ''
 /** Where the worker looks for `claude`, `codex` and `orca`. Empty, so ideas get their names from the plain-code rule. */
 let programs = ''
 let states = ''
+let briefs = ''
+/** Claude Code's settings folder, with a `/dynamic-workflow` in it. */
+let claudeFolder = ''
+const claudeFolderBefore = process.env.CLAUDE_CONFIG_DIR
 let worker: TestWorker | undefined
 
 beforeEach(async () => {
@@ -26,11 +30,19 @@ beforeEach(async () => {
   process.env.LO_EDEA_PROGRAMS = programs
   states = await realpath(await mkdtemp(join(tmpdir(), 'lo-edea-states-')))
   process.env.LO_EDEA_STATES = states
+  briefs = await realpath(await mkdtemp(join(tmpdir(), 'lo-edea-briefs-')))
+  process.env.LO_EDEA_BRIEFS = briefs
+  claudeFolder = await realpath(await mkdtemp(join(tmpdir(), 'lo-edea-claude-')))
+  process.env.CLAUDE_CONFIG_DIR = claudeFolder
+  await mkdir(join(claudeFolder, 'commands'))
+  await writeFile(join(claudeFolder, 'commands/dynamic-workflow.md'), '$ARGUMENTS')
 })
 afterEach(async () => {
   await worker?.deactivate()
   worker = undefined
-  for (const folder of [checkout, programs, states]) await rm(folder, { recursive: true, force: true })
+  if (claudeFolderBefore === undefined) delete process.env.CLAUDE_CONFIG_DIR
+  else process.env.CLAUDE_CONFIG_DIR = claudeFolderBefore
+  for (const folder of [checkout, programs, states, briefs, claudeFolder]) await rm(folder, { recursive: true, force: true })
 })
 
 async function program(name: string, script: string): Promise<void> {
@@ -53,6 +65,14 @@ async function start(hostId: string | null = null, path = checkout): Promise<Tes
   })
   worker = await mountWorker(main, { host })
   return worker
+}
+
+/** What the agent is told in full: a dynamic prompt runs a command, and leaves the rest to a file. */
+async function instructionsOf(prompt: string): Promise<string> {
+  if (!prompt.startsWith('/')) return prompt
+  const path = /read all of `([^`]+)`/.exec(prompt)?.[1] ?? ''
+  assert.ok(path.startsWith(briefs), prompt)
+  return readFile(path, 'utf8')
 }
 
 const ideaPath = (file: string): string => join(checkout, 'docs/ideas', file)
@@ -217,7 +237,7 @@ test('sends an idea to a new Claude and shows its terminal', async () => {
   assert.notEqual(refine.prompt, launch?.prompt)
 })
 
-test('asks for a workflow of the chosen size, and for none with std', async () => {
+test('runs /dynamic-workflow and asks for the chosen size, and for no workflow with std', async () => {
   await mkdir(ideaPath(''), { recursive: true })
   await writeFile(ideaPath('one.md'), '# One')
   const running = await start()
@@ -226,7 +246,30 @@ test('asks for a workflow of the chosen size, and for none with std', async () =
   }
   const prompts = (running.host.callsOf('agent.launch') as { prompt: string }[]).map(({ prompt }) => prompt)
   assert.equal(/workflow/i.test(prompts[0]!), false)
-  assert.deepEqual(prompts.slice(1).map((prompt) => /use a workflow.*fewer than (\d+) agents/.exec(prompt)?.[1]), ['5', '10', '50'])
+  for (const prompt of prompts.slice(1)) {
+    // Claude Code only runs a command that the prompt starts with, and none in a long prompt.
+    assert.ok(prompt.startsWith('/dynamic-workflow Build the idea in `docs/ideas/one.md`.'))
+    assert.ok(prompt.length < 600, `${prompt.length} characters`)
+  }
+  const sizesIn = (texts: string[]) => texts.map((text) => /fewer than (\d+) agents/.exec(text)?.[1])
+  assert.deepEqual(sizesIn(prompts.slice(1)), ['5', '10', '50'])
+  const instructions = await Promise.all(prompts.slice(1).map(instructionsOf))
+  assert.deepEqual(sizesIn(instructions), ['5', '10', '50'])
+  for (const text of instructions) assert.match(text, /use a workflow.+do not change any files until I agree/)
+})
+
+test('puts everything in the prompt when there is no /dynamic-workflow, as Claude Code does nothing with an unknown command', async () => {
+  await writeIdeas('one.md')
+  await rm(join(claudeFolder, 'commands'), { recursive: true })
+  const running = await start()
+  const send = () => running.request('ideas.send', { workspaceId: 'w1', file: 'one.md', style: 'dynamic-small', where: 'here' })
+  await send()
+  await mkdir(join(claudeFolder, 'skills/dynamic-workflow'), { recursive: true })
+  await writeFile(join(claudeFolder, 'skills/dynamic-workflow/SKILL.md'), '$ARGUMENTS')
+  await send()
+  const [without, withSkill] = running.host.callsOf('agent.launch') as [{ prompt: string }, { prompt: string }]
+  assert.match(without.prompt, /^Build the idea in `docs\/ideas\/one\.md`\. .+use a workflow.+fewer than 5 agents/)
+  assert.match(withSkill.prompt, /^\/dynamic-workflow /)
 })
 
 test('renames a long file name without holding up the list, and refuses to act on it meanwhile', async () => {
@@ -609,14 +652,16 @@ test('tells the agent in a new worktree where the ideas are, and to commit but a
   const running = await startInProject()
   for (const style of ['std', 'dynamic-small', 'dynamic-medium', 'dynamic-large'] as const) await sendToNew(running, 'one.md', style)
   const prompts = createsOf(running).map(({ prompt }) => prompt)
-  for (const prompt of prompts) {
+  assert.deepEqual(prompts.map((prompt) => prompt.startsWith('/dynamic-workflow ')), [false, true, true, true])
+  const instructions = await Promise.all(prompts.map(instructionsOf))
+  for (const prompt of instructions) {
     // Full, though the panel is in the main checkout itself.
     assert.ok(prompt.startsWith(`Build the idea in \`${ideaPath('one.md')}\`. That file is in the project's main checkout`))
     assert.ok(prompt.includes(`move the file to \`${ideaPath('done')}/\``))
     assert.match(prompt, /Only when I say it is good, commit the work on this worktree's own branch.+ call the `finish_idea` tool/)
-    assert.match(prompt, /ask me whether to merge the branch, open a pull request or leave it as it is, and do none of those until I answer\.$/)
+    assert.match(prompt, /ask me whether to merge the branch, open a pull request or leave it as it is, and do none of those until I answer\.\s*$/)
   }
-  assert.deepEqual(prompts.map((prompt) => /use a workflow.*fewer than (\d+) agents/.exec(prompt)?.[1]), [undefined, '5', '10', '50'])
+  assert.deepEqual(instructions.map((prompt) => /use a workflow.*fewer than (\d+) agents/.exec(prompt)?.[1]), [undefined, '5', '10', '50'])
 })
 
 test('sends an idea to its own workspace without a word about a branch, and makes no worktree', async () => {

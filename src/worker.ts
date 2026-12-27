@@ -2,8 +2,10 @@
 // docs/ideas/ for them, always in the project's main checkout. Orca starts it on the panel's first request and
 // transpiles it on load: no build step.
 import { realpath, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
+import { writeBrief } from './briefs.ts'
 import { createIdeaJobs, type IdeaJobs } from './idea-jobs.ts'
 import { archiveIdea, DONE_FOLDER, finishIdea, IDEAS_FOLDER, logIdea, logStopped, readDoneIdeas, requireIdeaFile, trashIdea } from './ideas.ts'
 import { mainCheckout, newWorktreesShareIdeas } from './main-checkout.ts'
@@ -172,6 +174,31 @@ const planPrompt = (file: string, folder: string, style: BuildStyle, where: Buil
   `If you do not have those tools, skip the marks, and when I say it is good move the file to \`${folder}/${DONE_FOLDER}/\` ` +
   'yourself, without overwriting anything there.' +
   (where === 'new-worktree' ? ASK_ABOUT_BRANCH : '')
+
+/** Only looks at the user's own commands and skills, not at those of a project or a plugin. */
+async function findWorkflowCommand(): Promise<'present' | 'missing'> {
+  const folder = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
+  for (const path of ['commands/dynamic-workflow.md', 'skills/dynamic-workflow/SKILL.md']) {
+    if (await stat(join(folder, path)).catch(() => null)) return 'present'
+  }
+  return 'missing'
+}
+
+/**
+ * The dynamic styles run Tal's own `/dynamic-workflow`, which is closed to agents (`disable-model-invocation`), so the
+ * prompt has to run it: Claude Code does that only for a command at the very start, and not in a long paste. 600
+ * characters worked and 1,100 did not (Claude Code 2.1.358), so the rest is in a file. Without the command, Claude Code
+ * would answer "Unknown command" and do nothing, so then the whole prompt goes out as it is.
+ */
+async function sendPrompt(file: string, folder: string, style: BuildStyle, where: BuildPlace): Promise<string> {
+  const prompt = planPrompt(file, folder, style, where)
+  if (style === 'std' || (await findWorkflowCommand()) === 'missing') return prompt
+  return (
+    `/dynamic-workflow Build the idea in \`${folder}/${file}\`. ` +
+    `Before anything else, read all of \`${await writeBrief(prompt)}\`: those are my instructions, and they overrule this command where the two differ. ` +
+    `In short: plan it with me and wait until I agree, then build it with a workflow of fewer than ${WORKFLOW_AGENTS[style]} agents.`
+  )
+}
 
 const refinePrompt = (file: string, folder: string): string =>
   `Help me refine the idea in \`${folder}/${file}\`. ${whereIdeasAre(folder)}${markFirst(file)}` +
@@ -359,11 +386,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       const launch = { checkout, file, tab: `build: ${slugOf(file)}`, event: 'send', where } as const
       if (where === 'new-worktree') {
         // The full path, also from the main checkout: the agent starts elsewhere.
-        const prompt = planPrompt(file, join(checkout, IDEAS_FOLDER), style, where)
+        const prompt = await sendPrompt(file, join(checkout, IDEAS_FOLDER), style, where)
         const start: Start = () => launchInNewWorktree(orca, place, file, prompt)
         await createOnce(checkout, file, () => send(orca, { ...launch, start }))
       } else {
-        const prompt = planPrompt(file, place.folder, style, where)
+        const prompt = await sendPrompt(file, place.folder, style, where)
         await send(orca, { ...launch, start: () => launchHere(orca, place, file, prompt) })
       }
       return { status: 'sent' as const }
