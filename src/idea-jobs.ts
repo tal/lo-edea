@@ -117,7 +117,7 @@ export function createIdeaJobs({ onChange, readStates, ...options }: Options): I
     },
 
     async add(checkout, text, id) {
-      const saving = addIdea(checkout, text, { ...naming, onPick: (file) => added.set(id, keyOf(checkout, file)) })
+      const saving = addIdea(checkout, text, { ...naming, onPick: (file) => added.set(id, keyOf(checkout, file)) }, { log: options.log })
       adding.add(saving)
       try {
         return await saving

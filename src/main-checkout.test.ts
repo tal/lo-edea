@@ -21,11 +21,11 @@ let linked = ''
 let worker: TestWorker | undefined
 
 /** Away from the user's own Git settings, such as signing and hooks. */
-async function git(folder: string, ...args: string[]): Promise<void> {
+async function git(folder: string, ...args: string[]): Promise<string> {
   const who = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'protocol.file.allow=always']
   const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
   for (const name of Object.keys(env)) if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR)$/.test(name)) delete env[name as keyof typeof env]
-  await promisify(execFile)('git', ['-C', folder, ...who, ...args], { env })
+  return (await promisify(execFile)('git', ['-C', folder, ...who, ...args], { env })).stdout.trim()
 }
 
 const ideaIn = (checkout: string, file = ''): string => join(checkout, 'docs/ideas', file)
@@ -37,6 +37,9 @@ beforeEach(async () => {
   for (const folder of ['project', 'programs', 'states']) await mkdir(join(root, folder))
   process.env.LO_EDEA_PROGRAMS = join(root, 'programs')
   process.env.LO_EDEA_STATES = join(root, 'states')
+  // For the commits that the worker and the MCP server make.
+  Object.assign(process.env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' })
+  for (const who of ['AUTHOR', 'COMMITTER']) Object.assign(process.env, { [`GIT_${who}_NAME`]: 'Test', [`GIT_${who}_EMAIL`]: 'test@example.com' })
   await git(project, 'init', '-q', '-b', 'main')
   await mkdir(ideaIn(project), { recursive: true })
   await writeFile(ideaIn(project, 'stale.md'), '# Stale 🥖🧀\n')
@@ -140,6 +143,8 @@ test('the panel lists, adds, finishes and archives in the main checkout', async 
   await running.request('ideas.archive', { workspaceId: 'feature', file: 'radar.md' })
   assert.deepEqual((await readdir(ideaIn(project))).sort(), ['archive', 'done'])
   assert.deepEqual(await readdir(ideaIn(project, 'archive')), ['radar.md'])
+  assert.equal(await git(project, 'log', '--format=%s', 'main'), 'Archive idea: radar\nAdd idea: radar\nstart')
+  assert.equal(await git(linked, 'log', '--format=%s', 'feature'), 'start')
   // What only the worktree has is no idea to act on. Delete is tried here alone, as it would use the real Trash.
   for (const name of ['ideas.archive', 'ideas.finish', 'ideas.delete'] as const) {
     await assert.rejects(running.request(name, { workspaceId: 'feature', file: 'stale.md' }))
@@ -250,6 +255,7 @@ test('the tools of an agent in the worktree work on the main checkout', async ()
   ])
   assert.deepEqual(results.map(({ isError }) => isError), [false, false, false, false, true, true])
   assert.deepEqual((await readdir(ideaIn(project))).sort(), ['done', 'radar.md'])
+  assert.equal(await git(project, 'log', '--format=%s', 'main'), 'Add idea: radar\nstart')
   // The last one is written as the agent ends.
   assert.deepEqual(eventsOf((await readHistory(ideaIn(project, 'radar.md'))).history), [
     { event: 'captured', via: 'Lo-Edea (agent)' },

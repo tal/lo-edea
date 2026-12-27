@@ -356,7 +356,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('ideas.delete', (idea) =>
     withIdea(idea, async (checkout) => {
-      await trashIdea(checkout, idea.file)
+      await trashIdea(checkout, idea.file, logAbout(orca, idea.file))
       return { status: 'deleted' as const }
     })
   )

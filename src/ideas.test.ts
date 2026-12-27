@@ -71,8 +71,8 @@ test('trashes the idea it was given, and fails when it is already gone', async (
   const trash = async (path: string) => {
     trashed.push(path)
   }
-  await trashIdea(checkout, 'sonar.md', trash)
-  await assert.rejects(trashIdea(checkout, 'gone.md', trash))
+  await trashIdea(checkout, 'sonar.md', undefined, trash)
+  await assert.rejects(trashIdea(checkout, 'gone.md', undefined, trash))
   assert.deepEqual(trashed, [folder('sonar.md')])
 })
 

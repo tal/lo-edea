@@ -19,7 +19,7 @@ const ADD_IDEA = {
     `Save an idea for the current project as a new Markdown file in its ${IDEAS_FOLDER}/ folder, where the user ` +
     "sees it in the Ideas panel. In a linked Git worktree that is the folder of the project's main checkout. " +
     'Use it when the user asks to save, note or remember an idea for this project. ' +
-    'It only records the idea; it does not start any work.',
+    'It only records the idea and, in a Git project, commits that one file; it does not start any work.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -118,12 +118,13 @@ async function callAddIdea(input: unknown) {
   const { idea, details } = (input ?? {}) as { idea?: unknown; details?: unknown }
   if (typeof idea !== 'string') return say('`idea` must be a string.', 'failed')
   if (details !== undefined && typeof details !== 'string') return say('`details` must be a string.', 'failed')
+  const problems: string[] = []
   try {
     // stdout belongs to the protocol.
     const naming = { models: MODELS, log: (line: string) => console.error(line), stop: stopping.signal }
     const { checkout, folder } = await placeOfIdeas()
-    const file = await addIdea(checkout, idea, naming, { details, via: 'Lo-Edea (agent)' })
-    return say(`Saved ${folder}/${file}`, 'done')
+    const file = await addIdea(checkout, idea, naming, { details, via: 'Lo-Edea (agent)', log: (line) => problems.push(line) })
+    return say([`Saved ${folder}/${file}`, ...problems].join('\n'), 'done')
   } catch (error) {
     return say(`Could not save the idea: ${error instanceof Error ? error.message : String(error)}`, 'failed')
   }

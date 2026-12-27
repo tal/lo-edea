@@ -16,7 +16,7 @@ const MAX_OUTPUT = 10_000
 const ORCA_BIN = 'Resources/bin'
 
 /** Orca may start the plugin without the shell's PATH, so this adds the places installers use. */
-async function programFolders(): Promise<string[]> {
+export async function programFolders(): Promise<string[]> {
   const only = process.env[PROGRAMS_VARIABLE]
   if (only !== undefined) return only.split(delimiter).filter(isAbsolute)
   const home = homedir()
@@ -59,7 +59,7 @@ async function findProgram(name: string, folders: string[]): Promise<string> {
  * helper must not report to that tab or pass for that session. Sign-in settings stay, and so does the folder
  * that tells `orca` which running Orca to talk to.
  */
-function childEnvironment(folders: string[]): NodeJS.ProcessEnv {
+export function childEnvironment(folders: string[]): NodeJS.ProcessEnv {
   const kept = Object.entries(process.env).filter(
     ([name]) => !/^(ORCA_(?!USER_DATA_PATH$)|CLAUDECODE$|CLAUDE_CODE_(ENTRYPOINT|SESSION|CHILD|MESSAGING|PLUGIN_DIRS))/.test(name)
   )

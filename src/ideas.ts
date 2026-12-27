@@ -4,10 +4,11 @@ import { randomUUID } from 'node:crypto'
 import { link, mkdir, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
+import { commitIdea } from './commits.ts'
 import { splitEmoji } from './emoji.ts'
 import { editInPlace, lastTimeOf, logEvent, readSteady, startOf, tryEntry, type HistoryEntry, type Log } from './history.ts'
 import { isLongName, pickEmoji, pickName, plainSlug, slugKey, type IdeaText, type Naming } from './naming.ts'
-import type { DoneIdea, Idea } from './protocol.ts'
+import { slugOf, type DoneIdea, type Idea } from './protocol.ts'
 import { setState } from './states.ts'
 
 export const IDEAS_FOLDER = 'docs/ideas'
@@ -118,6 +119,8 @@ export type NewIdeaOptions = {
   details?: string
   via?: string
   at?: Date
+  /** Hears what went wrong with the history or the commit, neither of which stops the idea. */
+  log?: Log
 }
 
 /** The same shape Sort Of writes: heading, full text, `_Captured ..._` footer. */
@@ -183,15 +186,19 @@ async function withNewName(
 }
 
 /** With the history it starts out with. */
-function newIdea(text: string, { via = 'Lo-Edea', at = new Date(), emoji = '', ...rest }: NewIdeaOptions): string {
+function newIdea(text: string, { via = 'Lo-Edea', at = new Date(), emoji = '', log = logToStderr, ...rest }: NewIdeaOptions): string {
   const bare = formatIdea(text, { ...rest, via, at })
   const content = formatIdea(text, { ...rest, via, at, emoji })
-  const captured = tryEntry(content, { event: 'captured', at, via }, logToStderr)
+  const captured = tryEntry(content, { event: 'captured', at, via }, log)
   // The same when the text brought its own.
-  return content === bare ? captured : tryEntry(captured, { event: 'emojis', at, emojis: emoji }, logToStderr)
+  return content === bare ? captured : tryEntry(captured, { event: 'emojis', at, emojis: emoji }, log)
 }
 
-/** Writes a new idea and returns its file name; never overwrites an existing one. */
+/** Commits a change to active ideas, or to files in the folders inside docs/ideas/. */
+const commitFiles = (checkout: string, files: string[], message: string, log: Log): Promise<void> =>
+  commitIdea(checkout, files.map((file) => `${IDEAS_FOLDER}/${file}`), message, log)
+
+/** Writes and commits a new idea and returns its file name; never overwrites an existing one. */
 export async function addIdea(
   checkout: string,
   input: string,
@@ -201,13 +208,15 @@ export async function addIdea(
   const text = input.replace(/\s+/g, ' ').trim()
   if (!text) throw Object.assign(new Error('the idea is empty'), { code: 'invalid_params' })
   const folder = join(checkout, IDEAS_FOLDER)
-  return withNewName(folder, { text, more: options?.details }, naming, async (file, emoji) => {
+  const added = await withNewName(folder, { text, more: options?.details }, naming, async (file, emoji) => {
     // Both only now, as folders can go away while a model is thinking. A deleted checkout must not come back.
     await stat(checkout)
     await mkdir(folder, { recursive: true })
     await writeFile(join(folder, file), newIdea(text, { ...options, emoji }), { flag: 'wx' })
     await forgetState(checkout, file)
   })
+  await commitFiles(checkout, [added], `Add idea: ${slugOf(added)}`, options?.log ?? logToStderr)
+  return added
 }
 
 /**
@@ -261,7 +270,7 @@ export type EmojiResult =
   /** Someone moved, renamed or deleted it first. */
   | { status: 'gone' }
 
-/** Gives one active idea emojis if it has none. */
+/** Gives one active idea emojis if it has none, and commits that. */
 export async function addEmoji(checkout: string, file: string, naming: Naming): Promise<EmojiResult> {
   requireIdeaFile(file)
   const path = join(checkout, IDEAS_FOLDER, file)
@@ -270,7 +279,9 @@ export async function addEmoji(checkout: string, file: string, naming: Naming): 
     if (readBlocks(file, content).emoji) return { status: 'kept' }
     const emoji = await pickEmoji(textToName(file, content), naming)
     if (!emoji) return { status: 'unanswered' }
-    await writeEmoji(path, file, emoji, naming.log ?? logToStderr)
+    const log = naming.log ?? logToStderr
+    await writeEmoji(path, file, emoji, log)
+    await commitFiles(checkout, [file], `Add emojis to idea: ${slugOf(file)}`, log)
     return { status: 'added' }
   } catch (error) {
     if (isMissing(error)) return { status: 'gone' }
@@ -287,7 +298,7 @@ export type RenameResult =
 
 /**
  * Gives one active idea a short name if its own is over 5 words, and emojis if it has none. Apart from its history,
- * the rest of its content and its modified time stay as they are.
+ * the rest of its content and its modified time stay as they are. Commits that.
  * Once `naming.stop` is aborted it fails and leaves the file alone: a rename can wait for a proper name.
  */
 export async function renameLongIdea(checkout: string, file: string, naming: FileNaming): Promise<RenameResult> {
@@ -310,6 +321,7 @@ export async function renameLongIdea(checkout: string, file: string, naming: Fil
     await forgetState(checkout, renamed)
     await dropOldName(source, join(folder, renamed))
     await logEvent(join(folder, renamed), { event: 'renamed', from: file }, log)
+    await commitFiles(checkout, [file, renamed], `Rename idea: ${slugOf(file)} to ${slugOf(renamed)}`, log)
     return { status: 'renamed', file: renamed }
   } catch (error) {
     if (isMissing(error)) return { status: 'gone' }
@@ -353,10 +365,14 @@ async function shelve(checkout: string, file: string, shelf: string, event: Hist
   return shelved
 }
 
-export const archiveIdea = (checkout: string, file: string, log = logToStderr): Promise<string> =>
-  shelve(checkout, file, ARCHIVE_FOLDER, 'archived', log)
+/** Commits it too. */
+export async function archiveIdea(checkout: string, file: string, log = logToStderr): Promise<string> {
+  const archived = await shelve(checkout, file, ARCHIVE_FOLDER, 'archived', log)
+  await commitFiles(checkout, [file, `${ARCHIVE_FOLDER}/${archived}`], `Archive idea: ${slugOf(file)}`, log)
+  return archived
+}
 
-/** For an idea that has been built and checked. */
+/** For an idea that has been built and checked. Unlike the other changes, this is not committed. */
 export const finishIdea = (checkout: string, file: string, log = logToStderr): Promise<string> =>
   shelve(checkout, file, DONE_FOLDER, 'done', log)
 
@@ -374,10 +390,11 @@ async function moveToTrash(path: string): Promise<void> {
   await promisify(execFile)('/usr/bin/trash', ['-s', path])
 }
 
-/** Moves an idea to the Trash. Tests pass their own `trash`, to keep out of the real one. */
-export async function trashIdea(checkout: string, file: string, trash = moveToTrash): Promise<void> {
+/** Moves an idea to the Trash and commits that. Tests pass their own `trash`, to keep out of the real one. */
+export async function trashIdea(checkout: string, file: string, log = logToStderr, trash = moveToTrash): Promise<void> {
   const path = join(checkout, IDEAS_FOLDER, file)
   await stat(path)
   await trash(path)
   await forgetState(checkout, file)
+  await commitFiles(checkout, [file], `Delete idea: ${slugOf(file)}`, log)
 }
